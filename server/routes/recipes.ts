@@ -1,0 +1,108 @@
+import { Router } from 'express';
+import {
+  GeminiServiceError,
+  generateRecipesWithGemini,
+} from '../services/geminiRecipeService.ts';
+import type { RecipeGenerationResult, RecipeRequestPayload } from '../types.ts';
+
+export const recipesRouter = Router();
+
+const ALLOWED_CATEGORIES = new Set([
+  'Semua Kategori',
+  'Masakan Harian',
+  'Sarapan Cepat',
+  'Makan Siang & Malam',
+  'Tumisan',
+  'Berkuah & Sup',
+  'Camilan & Gorengan',
+  'Diet & Sehat',
+  'Anak Kost & Hemat',
+]);
+
+function normalizeStringArray(input: unknown, maxItems: number, maxLen: number): string[] {
+  if (!Array.isArray(input)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+
+  for (const item of input) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim().slice(0, maxLen);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+    if (cleaned.length >= maxItems) break;
+  }
+
+  return cleaned;
+}
+
+recipesRouter.post('/generate', async (req, res) => {
+  try {
+    const body = req.body as Partial<RecipeRequestPayload> | undefined;
+
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({
+        error: 'Permintaan tidak valid. Silakan masukkan bahan makanan terlebih dahulu.',
+      });
+      return;
+    }
+
+    const ingredients = normalizeStringArray(body.ingredients, 40, 80);
+    if (ingredients.length === 0) {
+      res.status(400).json({
+        error: 'Masukkan minimal 1 bahan makanan yang tersedia di kulkas atau dapur Anda.',
+      });
+      return;
+    }
+
+    const rawCategory = typeof body.category === 'string' ? body.category.trim() : 'Semua Kategori';
+    const category = ALLOWED_CATEGORIES.has(rawCategory) ? rawCategory : 'Semua Kategori';
+
+    const parsedServings = Number(body.servings);
+    const servings =
+      Number.isFinite(parsedServings) && parsedServings >= 1 && parsedServings <= 20
+        ? Math.round(parsedServings)
+        : 2;
+
+    const basicPantry = Array.isArray(body.basicPantry)
+      ? normalizeStringArray(body.basicPantry, 25, 60)
+      : [];
+
+    const excludeRecipeNames = normalizeStringArray(body.excludeRecipeNames, 20, 120);
+
+    const payload: RecipeRequestPayload = {
+      ingredients,
+      category,
+      servings,
+      basicPantry,
+      excludeRecipeNames,
+    };
+
+    const recipes = await generateRecipesWithGemini(payload);
+
+    const result: RecipeGenerationResult = {
+      recipes,
+      usedIngredients: ingredients,
+      assumedPantry: basicPantry,
+      category,
+      servings,
+      generatedAt: new Date().toISOString(),
+    };
+
+    res.json(result);
+  } catch (error) {
+    if (error instanceof GeminiServiceError) {
+      res.status(error.statusCode).json({ error: error.message });
+      return;
+    }
+
+    console.error('[recipes/generate] Unexpected error:', error);
+    res.status(500).json({
+      error: 'Terjadi gangguan pada server saat memproses resep. Silakan coba lagi.',
+    });
+  }
+});

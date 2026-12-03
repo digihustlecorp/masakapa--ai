@@ -1,0 +1,6 @@
+{
+  "name": "Masak apa? by digihustlecorp",
+  "description": "Membuat hari lebih tenang, karena sudah tau mau masak apa hari ini. Aplikasi pencari resep masakan cerdas berbasis bahan yang tersedia di kulkas dan dapur Anda.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
