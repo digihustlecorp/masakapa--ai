@@ -27,6 +27,7 @@ export function formatRecipeAsText(recipe: Recipe): string {
     `${recipe.description}`,
     ``,
     `Estimasi Waktu: ${recipe.estimatedTime}`,
+    ...(recipe.estimatedCost ? [`Estimasi Biaya: ${recipe.estimatedCost}`] : []),
     `Tingkat Kesulitan: ${recipe.difficulty}`,
     `Porsi: ${recipe.servings} orang`,
     ``,

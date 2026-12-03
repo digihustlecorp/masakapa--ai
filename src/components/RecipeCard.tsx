@@ -62,6 +62,12 @@ export function RecipeCard({
           {/* Zero-pill unboxed metadata */}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-[#734B2D] tabular-nums">
             <span>Estimasi {recipe.estimatedTime}</span>
+            {recipe.estimatedCost && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Biaya {recipe.estimatedCost}</span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>Kesulitan {recipe.difficulty}</span>
             <span aria-hidden="true">·</span>

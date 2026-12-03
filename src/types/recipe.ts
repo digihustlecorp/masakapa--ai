@@ -13,6 +13,7 @@ export interface Recipe {
   name: string;
   description: string;
   estimatedTime: string;
+  estimatedCost?: string;
   difficulty: RecipeDifficulty;
   servings: number;
   ingredients: RecipeIngredient[];

@@ -94,6 +94,12 @@ export function RecipeDetailModal({
             </h2>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm font-medium text-[#734B2D] tabular-nums">
               <span>Estimasi Waktu: {recipe.estimatedTime}</span>
+              {recipe.estimatedCost && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Estimasi Biaya: {recipe.estimatedCost}</span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span>Tingkat Kesulitan: {recipe.difficulty}</span>
               <span aria-hidden="true">·</span>

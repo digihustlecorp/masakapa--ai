@@ -64,11 +64,17 @@ export function downloadRecipePdf(recipe: Recipe): void {
 
   // Metadata row
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
+  doc.setFontSize(9.5);
   doc.setTextColor(115, 75, 45);
-  const metaText = `Estimasi Waktu: ${recipe.estimatedTime}   |   Kesulitan: ${recipe.difficulty}   |   Porsi: ${recipe.servings} Orang`;
-  doc.text(metaText, marginX, y);
-  y += 7;
+  const metaParts = [
+    `Waktu: ${recipe.estimatedTime}`,
+    ...(recipe.estimatedCost ? [`Biaya: ${recipe.estimatedCost}`] : []),
+    `Kesulitan: ${recipe.difficulty}`,
+    `Porsi: ${recipe.servings} Orang`,
+  ];
+  const metaLines = doc.splitTextToSize(metaParts.join('   |   '), contentWidth);
+  doc.text(metaLines, marginX, y);
+  y += metaLines.length * 4.8 + 4;
 
   // Description
   doc.setFont('helvetica', 'normal');
