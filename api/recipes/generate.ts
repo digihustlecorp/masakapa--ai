@@ -1,11 +1,19 @@
 import type { IncomingMessage } from 'http';
-import { handleGenerateRecipesRequest } from '../../server/services/recipeRequestHandler.ts';
+import { handleGenerateRecipesRequest } from '../../server-dist/recipeRequestHandler.mjs';
 import {
   applyJsonHeaders,
   sendEmpty,
   sendJson,
-  type ServerlessResponseLike,
-} from '../../server/utils/httpResponse.ts';
+} from '../../server-dist/httpResponse.mjs';
+
+interface ServerlessResponseLike {
+  statusCode?: number;
+  headersSent?: boolean;
+  status?: (code: number) => ServerlessResponseLike;
+  setHeader?: (name: string, value: string) => void;
+  json?: (payload: unknown) => void;
+  end?: (chunk?: string) => void;
+}
 
 interface VercelRequest extends IncomingMessage {
   method?: string;
@@ -65,8 +73,14 @@ export default async function handler(
       typeof req.headers?.authorization === 'string'
         ? req.headers.authorization
         : undefined;
+    const cookieHeader =
+      typeof req.headers?.cookie === 'string' ? req.headers.cookie : undefined;
 
-    const result = await handleGenerateRecipesRequest(body, authHeader);
+    const result = await handleGenerateRecipesRequest(
+      body,
+      authHeader,
+      cookieHeader
+    );
     sendJson(res, result.statusCode, result.body);
   } catch (error) {
     const errName = error instanceof Error ? error.name : 'UnknownError';

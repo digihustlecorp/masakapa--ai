@@ -10,7 +10,8 @@ adminRouter.get('/customers', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q : undefined;
   const result = await handleAdminListCustomersRequest(
     req.headers.authorization,
-    q
+    q,
+    req.headers.cookie
   );
   res.status(result.statusCode).json(result.body);
 });
@@ -18,7 +19,8 @@ adminRouter.get('/customers', async (req, res) => {
 adminRouter.post('/customers', async (req, res) => {
   const result = await handleAdminManageCustomerRequest(
     req.body,
-    req.headers.authorization
+    req.headers.authorization,
+    req.headers.cookie
   );
   res.status(result.statusCode).json(result.body);
 });

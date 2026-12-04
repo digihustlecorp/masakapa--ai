@@ -87,12 +87,14 @@ export async function generateRecipes(
     if (!response.ok) {
       const errorObj =
         typeof data === 'object' && data !== null
-          ? (data as { error?: unknown; code?: unknown })
+          ? (data as { message?: unknown; error?: unknown; code?: unknown })
           : null;
       const errorMessage =
-        errorObj && typeof errorObj.error === 'string'
-          ? errorObj.error
-          : `Gagal membuat rekomendasi resep (HTTP ${response.status}). Silakan coba lagi.`;
+        errorObj && typeof errorObj.message === 'string' && errorObj.message
+          ? errorObj.message
+          : errorObj && typeof errorObj.error === 'string' && errorObj.error
+            ? errorObj.error
+            : `Gagal membuat rekomendasi resep (HTTP ${response.status}). Silakan coba lagi.`;
       const errorCode =
         errorObj && typeof errorObj.code === 'string' ? errorObj.code : undefined;
       throw new RecipeApiError(errorMessage, response.status, errorCode);

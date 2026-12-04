@@ -27,13 +27,16 @@ export async function fetchAdminCustomers(
   }
 
   if (!res.ok) {
+    const errObj =
+      typeof data === 'object' && data !== null
+        ? (data as { message?: unknown; error?: unknown })
+        : null;
     const errMsg =
-      typeof data === 'object' &&
-      data !== null &&
-      'error' in data &&
-      typeof (data as { error: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : `Gagal mengambil data pelanggan (HTTP ${res.status}).`;
+      errObj && typeof errObj.message === 'string' && errObj.message
+        ? errObj.message
+        : errObj && typeof errObj.error === 'string' && errObj.error
+          ? errObj.error
+          : `Gagal mengambil data pelanggan (HTTP ${res.status}).`;
     throw new Error(errMsg);
   }
 
@@ -65,13 +68,16 @@ export async function manageAdminCustomer(
   }
 
   if (!res.ok) {
+    const errObj =
+      typeof data === 'object' && data !== null
+        ? (data as { message?: unknown; error?: unknown })
+        : null;
     const errMsg =
-      typeof data === 'object' &&
-      data !== null &&
-      'error' in data &&
-      typeof (data as { error: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : `Gagal memperbarui status pelanggan (HTTP ${res.status}).`;
+      errObj && typeof errObj.message === 'string' && errObj.message
+        ? errObj.message
+        : errObj && typeof errObj.error === 'string' && errObj.error
+          ? errObj.error
+          : `Gagal memperbarui status pelanggan (HTTP ${res.status}).`;
     throw new Error(errMsg);
   }
 

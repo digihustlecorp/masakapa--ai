@@ -1,15 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import {
-  cert,
-  getApp,
-  getApps,
-  initializeApp,
-  type App,
-  type ServiceAccount,
-} from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import type { App, ServiceAccount } from 'firebase-admin/app';
 import type { Firestore } from 'firebase-admin/firestore';
 import type {
   AdminActionType,
@@ -37,6 +29,7 @@ interface ParsedServiceAccountCredentials {
 export interface VerifiedCaller {
   uid: string;
   email: string;
+  name: string;
   emailVerified: boolean;
   rawToken: string;
 }
@@ -56,13 +49,43 @@ export class AuthAccessError extends Error {
 let cachedConfig: FirebaseAppletConfig | null = null;
 let cachedAdminApp: App | null = null;
 let cachedAdminDb: Firestore | null = null;
+let cachedAppModule: typeof import('firebase-admin/app') | null = null;
+let cachedAuthModule: typeof import('firebase-admin/auth') | null = null;
 let cachedFirestoreModule: typeof import('firebase-admin/firestore') | null = null;
 let hasServiceAccount = false;
 
-/**
- * Resolve module directory safely in BOTH ESM (tsx / Node ESM) and CJS (Vercel @vercel/node / esbuild).
- * Never throws when import.meta.url is undefined in CommonJS bundles.
- */
+async function getFirebaseAppModule(): Promise<typeof import('firebase-admin/app')> {
+  if (cachedAppModule) return cachedAppModule;
+  try {
+    cachedAppModule = await import('firebase-admin/app');
+    return cachedAppModule;
+  } catch (err) {
+    const errName = err instanceof Error ? err.name : 'ModuleLoadError';
+    console.error(`[firebaseServer] Failed to load firebase-admin/app (${errName}).`);
+    throw new AuthAccessError(
+      'Gagal memuat modul Firebase Admin App di server.',
+      500,
+      'FIREBASE_ADMIN_LOAD_FAILED'
+    );
+  }
+}
+
+async function getFirebaseAuthModule(): Promise<typeof import('firebase-admin/auth')> {
+  if (cachedAuthModule) return cachedAuthModule;
+  try {
+    cachedAuthModule = await import('firebase-admin/auth');
+    return cachedAuthModule;
+  } catch (err) {
+    const errName = err instanceof Error ? err.name : 'ModuleLoadError';
+    console.error(`[firebaseServer] Failed to load firebase-admin/auth (${errName}).`);
+    throw new AuthAccessError(
+      'Gagal memuat modul Firebase Admin Auth di server.',
+      500,
+      'FIREBASE_AUTH_LOAD_FAILED'
+    );
+  }
+}
+
 function resolveSafeModuleDir(): string | null {
   try {
     if (typeof __dirname === 'string' && __dirname.length > 0) {
@@ -78,7 +101,7 @@ function resolveSafeModuleDir(): string | null {
       return path.dirname(fileURLToPath(metaUrl));
     }
   } catch {
-    // Ignore when import.meta.url is unavailable in CJS
+    // Ignore when import.meta.url is unavailable
   }
 
   return null;
@@ -90,7 +113,6 @@ function stripOuterQuotes(value: string): string {
     (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
     (trimmed.startsWith('"') && trimmed.endsWith('"'))
   ) {
-    // Only strip outer single quotes, or double quotes if inner content starts with { (double-wrapped)
     const inner = trimmed.slice(1, -1).trim();
     if (trimmed.startsWith("'") || inner.startsWith('{') || inner.startsWith('eyJ')) {
       return inner;
@@ -102,7 +124,6 @@ function stripOuterQuotes(value: string): string {
 function tryJsonParseServiceAccount(input: string): Record<string, unknown> | null {
   const candidates: string[] = [input];
 
-  // Handle raw literal newlines accidentally pasted inside JSON string values (e.g. private_key)
   const escapedControlNewlines = input.replace(/\r?\n/g, '\\n');
   if (escapedControlNewlines !== input) {
     candidates.push(escapedControlNewlines);
@@ -133,13 +154,39 @@ function normalizePrivateKey(rawKey: string): string {
     .trim();
 }
 
+function loadConfigFileOnly(): Partial<FirebaseAppletConfig> {
+  const safeDir = resolveSafeModuleDir();
+  const candidatePaths = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    ...(safeDir ? [path.resolve(safeDir, '../../firebase-applet-config.json')] : []),
+    ...(safeDir ? [path.resolve(safeDir, '../firebase-applet-config.json')] : []),
+    path.resolve(process.cwd(), '../firebase-applet-config.json'),
+  ];
+
+  for (const configPath of candidatePaths) {
+    try {
+      if (fs.existsSync(configPath)) {
+        const parsed = JSON.parse(
+          fs.readFileSync(configPath, 'utf8')
+        ) as Partial<FirebaseAppletConfig>;
+        if (parsed && typeof parsed === 'object') {
+          return parsed;
+        }
+      }
+    } catch {
+      // Continue checking fallback path
+    }
+  }
+
+  return {};
+}
+
 function parseServiceAccountFromEnv(): ParsedServiceAccountCredentials | null {
   const rawEnv = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
 
   if (rawEnv) {
     let cleaned = stripOuterQuotes(rawEnv);
 
-    // Support base64-encoded service account JSON
     if (!cleaned.startsWith('{')) {
       try {
         const decoded = Buffer.from(cleaned, 'base64').toString('utf8').trim();
@@ -147,7 +194,7 @@ function parseServiceAccountFromEnv(): ParsedServiceAccountCredentials | null {
           cleaned = decoded;
         }
       } catch {
-        // Not valid base64; will fail JSON parsing below with a safe diagnostic error
+        // Ignore base64 decode failure
       }
     }
 
@@ -208,7 +255,6 @@ function parseServiceAccountFromEnv(): ParsedServiceAccountCredentials | null {
     };
   }
 
-  // Optional fallback: separate server environment variables
   const splitProjectId = process.env.FIREBASE_PROJECT_ID?.trim() || '';
   const splitClientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim() || '';
   const splitPrivateKeyRaw = process.env.FIREBASE_PRIVATE_KEY?.trim() || '';
@@ -248,32 +294,6 @@ function parseServiceAccountFromEnv(): ParsedServiceAccountCredentials | null {
   return null;
 }
 
-function loadConfigFileOnly(): Partial<FirebaseAppletConfig> {
-  const safeDir = resolveSafeModuleDir();
-  const candidatePaths = [
-    path.resolve(process.cwd(), 'firebase-applet-config.json'),
-    ...(safeDir ? [path.resolve(safeDir, '../../firebase-applet-config.json')] : []),
-    path.resolve(process.cwd(), '../firebase-applet-config.json'),
-  ];
-
-  for (const configPath of candidatePaths) {
-    try {
-      if (fs.existsSync(configPath)) {
-        const parsed = JSON.parse(
-          fs.readFileSync(configPath, 'utf8')
-        ) as Partial<FirebaseAppletConfig>;
-        if (parsed && typeof parsed === 'object') {
-          return parsed;
-        }
-      }
-    } catch {
-      // Continue checking fallback path
-    }
-  }
-
-  return {};
-}
-
 function loadFirebaseConfig(serviceAccountProjectId?: string): FirebaseAppletConfig {
   if (cachedConfig) return cachedConfig;
 
@@ -291,7 +311,7 @@ function loadFirebaseConfig(serviceAccountProjectId?: string): FirebaseAppletCon
 
   if (!projectId || projectId === 'remixed-project-id') {
     throw new AuthAccessError(
-      'Konfigurasi Firebase projectId belum tersedia di server. Pastikan FIREBASE_PROJECT_ID atau firebase-applet-config.json tersedia.',
+      'Konfigurasi Firebase projectId belum tersedia di server.',
       503,
       'FIREBASE_NOT_CONFIGURED'
     );
@@ -304,24 +324,26 @@ function loadFirebaseConfig(serviceAccountProjectId?: string): FirebaseAppletCon
   return cachedConfig;
 }
 
-function getFirebaseAdminApp(): {
+async function getFirebaseAdminApp(): Promise<{
   app: App;
   config: FirebaseAppletConfig;
   hasServiceAccount: boolean;
-} {
+}> {
   const parsedCreds = parseServiceAccountFromEnv();
   const config = loadFirebaseConfig(parsedCreds?.projectId);
+  const appMod = await getFirebaseAppModule();
 
   if (!cachedAdminApp) {
-    if (getApps().length > 0) {
-      cachedAdminApp = getApp();
+    const existingApps = appMod.getApps();
+    if (existingApps.length > 0) {
+      cachedAdminApp = appMod.getApp();
       hasServiceAccount = Boolean(
         (cachedAdminApp.options as { credential?: unknown })?.credential
       );
     } else if (parsedCreds) {
       try {
-        cachedAdminApp = initializeApp({
-          credential: cert(parsedCreds.serviceAccount),
+        cachedAdminApp = appMod.initializeApp({
+          credential: appMod.cert(parsedCreds.serviceAccount),
           projectId: config.projectId,
         });
         hasServiceAccount = true;
@@ -337,7 +359,7 @@ function getFirebaseAdminApp(): {
         );
       }
     } else {
-      cachedAdminApp = initializeApp({
+      cachedAdminApp = appMod.initializeApp({
         projectId: config.projectId,
       });
       hasServiceAccount = false;
@@ -352,7 +374,7 @@ async function getAdminDbAndModule(): Promise<{
   firestoreMod: typeof import('firebase-admin/firestore') | null;
   config: FirebaseAppletConfig;
 }> {
-  const { app, config, hasServiceAccount: canUseAdminDb } = getFirebaseAdminApp();
+  const { app, config, hasServiceAccount: canUseAdminDb } = await getFirebaseAdminApp();
 
   if (!canUseAdminDb) {
     return { db: null, firestoreMod: null, config };
@@ -381,33 +403,6 @@ async function getAdminDbAndModule(): Promise<{
   }
 }
 
-export function getServerFirebaseHealthFlags(): {
-  firebaseProjectConfigured: boolean;
-  firebaseAdminCredentialConfigured: boolean;
-  adminEmailsConfigured: boolean;
-} {
-  let firebaseProjectConfigured = false;
-  let firebaseAdminCredentialConfigured = false;
-
-  try {
-    const parsed = parseServiceAccountFromEnv();
-    firebaseAdminCredentialConfigured = Boolean(parsed);
-    const cfg = loadFirebaseConfig(parsed?.projectId);
-    firebaseProjectConfigured = Boolean(cfg.projectId);
-  } catch {
-    const fileCfg = loadConfigFileOnly();
-    firebaseProjectConfigured = Boolean(
-      process.env.FIREBASE_PROJECT_ID?.trim() || fileCfg.projectId
-    );
-  }
-
-  return {
-    firebaseProjectConfigured,
-    firebaseAdminCredentialConfigured,
-    adminEmailsConfigured: getAdminEmails().length > 0,
-  };
-}
-
 export function getAdminEmails(): string[] {
   const raw = process.env.ADMIN_EMAILS?.trim() || 'digihustlecorp@gmail.com';
   return raw
@@ -424,10 +419,53 @@ export function isServerAdmin(caller: VerifiedCaller): boolean {
   return admins.includes(caller.email.toLowerCase());
 }
 
+function extractTokenFromCookie(cookieHeader: string | undefined): string | null {
+  if (!cookieHeader) return null;
+  const targetCookieNames = new Set([
+    'firebase_id_token',
+    '__session',
+    'idToken',
+    'auth_token',
+  ]);
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const eqIndex = pair.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = pair.slice(0, eqIndex).trim();
+    if (!targetCookieNames.has(key)) continue;
+    const rawVal = pair.slice(eqIndex + 1).trim();
+    if (!rawVal) continue;
+    try {
+      const decoded = decodeURIComponent(rawVal).trim();
+      if (decoded) return decoded;
+    } catch {
+      return rawVal;
+    }
+  }
+  return null;
+}
+
+export function extractAuthToken(
+  authorizationHeader?: string,
+  cookieHeader?: string
+): string | null {
+  if (typeof authorizationHeader === 'string') {
+    const match = authorizationHeader.match(/^Bearer\s+(.+)$/i);
+    if (match && match[1]) {
+      const token = match[1].trim();
+      if (token) return token;
+    }
+  }
+
+  return extractTokenFromCookie(cookieHeader);
+}
+
 export async function verifyCallerToken(
-  authorizationHeader: string | undefined
+  authorizationHeader?: string,
+  cookieHeader?: string
 ): Promise<VerifiedCaller> {
-  if (!authorizationHeader || !authorizationHeader.startsWith('Bearer ')) {
+  const token = extractAuthToken(authorizationHeader, cookieHeader);
+  if (!token) {
     throw new AuthAccessError(
       'Silakan masuk ke akun Anda terlebih dahulu untuk menggunakan fitur ini.',
       401,
@@ -435,33 +473,59 @@ export async function verifyCallerToken(
     );
   }
 
-  const token = authorizationHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    throw new AuthAccessError(
-      'Token autentikasi tidak ditemukan. Silakan login ulang.',
-      401,
-      'UNAUTHENTICATED'
-    );
-  }
+  const { app } = await getFirebaseAdminApp();
+  const authMod = await getFirebaseAuthModule();
 
-  const { app } = getFirebaseAdminApp();
   try {
-    const decoded = await getAuth(app).verifyIdToken(token);
+    const decoded = await authMod.getAuth(app).verifyIdToken(token);
+    const email = (decoded.email ?? '').toLowerCase();
+    const displayName =
+      typeof decoded.name === 'string' && decoded.name.trim()
+        ? decoded.name.trim()
+        : email.split('@')[0] || 'Pelanggan';
+
     return {
       uid: decoded.uid,
-      email: (decoded.email ?? '').toLowerCase(),
+      email,
+      name: displayName.slice(0, 100),
       emailVerified: Boolean(decoded.email_verified),
       rawToken: token,
     };
   } catch (err) {
+    if (err instanceof AuthAccessError) {
+      throw err;
+    }
+    const errCode =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code: unknown }).code)
+        : '';
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.toLowerCase().includes('expired')) {
+
+    if (
+      errCode === 'auth/id-token-expired' ||
+      errCode === 'auth/session-cookie-expired' ||
+      msg.toLowerCase().includes('expired')
+    ) {
       throw new AuthAccessError(
         'Sesi login Anda telah berakhir. Silakan masuk kembali.',
         401,
         'TOKEN_EXPIRED'
       );
     }
+
+    if (
+      errCode === 'auth/argument-error' ||
+      errCode === 'auth/invalid-id-token' ||
+      errCode === 'auth/id-token-revoked'
+    ) {
+      throw new AuthAccessError(
+        'Sesi autentikasi tidak valid. Silakan keluar dan masuk kembali.',
+        401,
+        'INVALID_TOKEN'
+      );
+    }
+
+    console.error(`[firebaseServer] Token verification failed (${errCode || 'UNKNOWN'}).`);
     throw new AuthAccessError(
       'Sesi autentikasi tidak valid. Silakan keluar dan masuk kembali.',
       401,
@@ -530,7 +594,7 @@ function computeEffectiveStatus(
   return { status: normalized, effectiveStatus: 'active', remainingDays };
 }
 
-// --- Firestore REST helpers (for environments without IAM service account JSON) ---
+// --- Firestore REST helpers (fallback when service account JSON is omitted) ---
 
 type FirestoreRestValue =
   | { stringValue: string }
@@ -595,6 +659,24 @@ function mapRawFieldsToCustomer(
     remainingDays,
     createdAt,
     updatedAt,
+  };
+}
+
+function buildFallbackPendingCustomer(caller: VerifiedCaller): CustomerRecord {
+  const nowIso = new Date().toISOString();
+  return {
+    uid: caller.uid,
+    nama: caller.name || 'Pelanggan',
+    email: caller.email,
+    status: 'pending',
+    effectiveStatus: 'pending',
+    activationDate: null,
+    expiryDate: null,
+    aiQuotaLimit: 30,
+    aiUsageCount: 0,
+    remainingDays: null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 }
 
@@ -756,6 +838,55 @@ export async function getCustomerRecordForCaller(
   return mapRawFieldsToCustomer(caller.uid, data, usageCount, nowMs);
 }
 
+/**
+ * Reads customer document by UID. If the Firebase Auth token is valid but the
+ * Firestore customer document hasn't been created yet, provisions a safe default
+ * `pending` profile (when Admin Firestore is active) or returns a `pending` status
+ * instead of failing with HTTP 500.
+ */
+export async function getOrCreatePendingCustomerForCaller(
+  caller: VerifiedCaller
+): Promise<CustomerRecord> {
+  const existing = await getCustomerRecordForCaller(caller);
+  if (existing) {
+    return existing;
+  }
+
+  const { db, firestoreMod } = await getAdminDbAndModule();
+  if (db && firestoreMod) {
+    try {
+      const docRef = db.collection('customers').doc(caller.uid);
+      await docRef.set(
+        {
+          uid: caller.uid,
+          nama: caller.name || 'Pelanggan',
+          email: caller.email,
+          status: 'pending',
+          activationDate: null,
+          expiryDate: null,
+          aiQuotaLimit: 30,
+          aiUsageCount: 0,
+          createdAt: firestoreMod.FieldValue.serverTimestamp(),
+          updatedAt: firestoreMod.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      const created = await getCustomerRecordForCaller(caller);
+      if (created) return created;
+    } catch (err) {
+      const errCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : 'UNKNOWN';
+      console.warn(
+        `[firebaseServer] Auto-create pending customer skipped (code: ${errCode}). Returning fallback pending state.`
+      );
+    }
+  }
+
+  return buildFallbackPendingCustomer(caller);
+}
+
 export async function verifyCustomerCanUseAi(
   caller: VerifiedCaller
 ): Promise<{ customer: CustomerRecord; quota: CustomerQuotaInfo }> {
@@ -763,9 +894,9 @@ export async function verifyCustomerCanUseAi(
 
   if (!customer) {
     throw new AuthAccessError(
-      'Profil pelanggan tidak ditemukan. Silakan keluar dan daftar/masuk kembali.',
+      'Akun Anda masih berstatus Menunggu Aktivasi (pending). Fitur Chef AI hanya tersedia setelah admin memverifikasi pembayaran dan mengaktifkan akses 90 hari.',
       403,
-      'PROFILE_NOT_FOUND'
+      'ACCOUNT_PENDING'
     );
   }
 
@@ -967,7 +1098,6 @@ export async function adminManageCustomer(
   const nowIso = new Date(nowMs).toISOString();
   const expiryIso = new Date(nowMs + NINETY_DAYS_MS).toISOString();
 
-  // Read current customer record first
   let existingData: Record<string, unknown> | null = null;
   if (db) {
     try {

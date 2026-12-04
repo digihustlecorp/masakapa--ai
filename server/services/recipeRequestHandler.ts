@@ -50,11 +50,12 @@ export interface HandlerResponse {
 
 export async function handleGenerateRecipesRequest(
   rawBody: unknown,
-  authorizationHeader?: string
+  authorizationHeader?: string,
+  cookieHeader?: string
 ): Promise<HandlerResponse> {
   try {
     // 1. Server-side Firebase Authentication verification
-    const caller = await verifyCallerToken(authorizationHeader);
+    const caller = await verifyCallerToken(authorizationHeader, cookieHeader);
 
     // 2. Server-side 90-day active status, expiryDate, and AI usage quota verification
     await verifyCustomerCanUseAi(caller);

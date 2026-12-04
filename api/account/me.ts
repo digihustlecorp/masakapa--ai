@@ -1,11 +1,19 @@
 import type { IncomingMessage } from 'http';
-import { handleGetAccountMeRequest } from '../../server/services/accountRequestHandler.ts';
+import { handleGetAccountMeRequest } from '../../server-dist/accountRequestHandler.mjs';
 import {
   applyJsonHeaders,
   sendEmpty,
   sendJson,
-  type ServerlessResponseLike,
-} from '../../server/utils/httpResponse.ts';
+} from '../../server-dist/httpResponse.mjs';
+
+interface ServerlessResponseLike {
+  statusCode?: number;
+  headersSent?: boolean;
+  status?: (code: number) => ServerlessResponseLike;
+  setHeader?: (name: string, value: string) => void;
+  json?: (payload: unknown) => void;
+  end?: (chunk?: string) => void;
+}
 
 interface VercelRequest extends IncomingMessage {
   method?: string;
@@ -32,7 +40,9 @@ export default async function handler(
       typeof req.headers?.authorization === 'string'
         ? req.headers.authorization
         : undefined;
-    const result = await handleGetAccountMeRequest(authHeader);
+    const cookieHeader =
+      typeof req.headers?.cookie === 'string' ? req.headers.cookie : undefined;
+    const result = await handleGetAccountMeRequest(authHeader, cookieHeader);
     sendJson(res, result.statusCode, result.body);
   } catch (error) {
     const errName = error instanceof Error ? error.name : 'UnknownError';

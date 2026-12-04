@@ -20,13 +20,16 @@ export async function fetchAccountMe(idToken: string): Promise<AccountMeResponse
   }
 
   if (!res.ok) {
+    const errObj =
+      typeof data === 'object' && data !== null
+        ? (data as { message?: unknown; error?: unknown })
+        : null;
     const errMsg =
-      typeof data === 'object' &&
-      data !== null &&
-      'error' in data &&
-      typeof (data as { error: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : `Gagal memuat status akun (HTTP ${res.status}).`;
+      errObj && typeof errObj.message === 'string' && errObj.message
+        ? errObj.message
+        : errObj && typeof errObj.error === 'string' && errObj.error
+          ? errObj.error
+          : `Gagal memuat status akun (HTTP ${res.status}).`;
     throw new Error(errMsg);
   }
 

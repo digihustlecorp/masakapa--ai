@@ -2,13 +2,21 @@ import type { IncomingMessage } from 'http';
 import {
   handleAdminListCustomersRequest,
   handleAdminManageCustomerRequest,
-} from '../../server/services/adminRequestHandler.ts';
+} from '../../server-dist/adminRequestHandler.mjs';
 import {
   applyJsonHeaders,
   sendEmpty,
   sendJson,
-  type ServerlessResponseLike,
-} from '../../server/utils/httpResponse.ts';
+} from '../../server-dist/httpResponse.mjs';
+
+interface ServerlessResponseLike {
+  statusCode?: number;
+  headersSent?: boolean;
+  status?: (code: number) => ServerlessResponseLike;
+  setHeader?: (name: string, value: string) => void;
+  json?: (payload: unknown) => void;
+  end?: (chunk?: string) => void;
+}
 
 interface VercelRequest extends IncomingMessage {
   method?: string;
@@ -50,6 +58,8 @@ export default async function handler(
     typeof req.headers?.authorization === 'string'
       ? req.headers.authorization
       : undefined;
+  const cookieHeader =
+    typeof req.headers?.cookie === 'string' ? req.headers.cookie : undefined;
 
   try {
     if (req.method === 'GET') {
@@ -60,7 +70,11 @@ export default async function handler(
         const parsedUrl = new URL(req.url, 'http://localhost');
         searchEmail = parsedUrl.searchParams.get('q') ?? undefined;
       }
-      const result = await handleAdminListCustomersRequest(authHeader, searchEmail);
+      const result = await handleAdminListCustomersRequest(
+        authHeader,
+        searchEmail,
+        cookieHeader
+      );
       sendJson(res, result.statusCode, result.body);
       return;
     }
@@ -73,7 +87,11 @@ export default async function handler(
         sendJson(res, 400, { error: 'Format data permintaan JSON tidak valid.' });
         return;
       }
-      const result = await handleAdminManageCustomerRequest(body, authHeader);
+      const result = await handleAdminManageCustomerRequest(
+        body,
+        authHeader,
+        cookieHeader
+      );
       sendJson(res, result.statusCode, result.body);
       return;
     }
