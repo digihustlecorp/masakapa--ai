@@ -7,8 +7,10 @@ import { accountRouter } from './server/routes/account.ts';
 import { adminRouter } from './server/routes/admin.ts';
 import { recipesRouter } from './server/routes/recipes.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const resolvedDirname =
+  typeof __dirname === 'string' && __dirname.length > 0
+    ? __dirname
+    : path.dirname(fileURLToPath(import.meta.url));
 
 async function startServer() {
   const app = express();
@@ -37,7 +39,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = path.resolve(resolvedDirname, 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
       app.get('/{*splat}', (_req, res) => {

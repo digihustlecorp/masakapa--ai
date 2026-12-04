@@ -3,18 +3,17 @@ import {
   handleAdminListCustomersRequest,
   handleAdminManageCustomerRequest,
 } from '../../server/services/adminRequestHandler.ts';
+import {
+  applyJsonHeaders,
+  sendEmpty,
+  sendJson,
+  type ServerlessResponseLike,
+} from '../../server/utils/httpResponse.ts';
 
 interface VercelRequest extends IncomingMessage {
   method?: string;
   body?: unknown;
   query?: Record<string, string | string[] | undefined>;
-}
-
-interface VercelResponse {
-  status(code: number): VercelResponse;
-  setHeader(name: string, value: string): void;
-  json(payload: unknown): void;
-  end(): void;
 }
 
 async function readParsedBody(req: VercelRequest): Promise<unknown> {
@@ -36,17 +35,19 @@ async function readParsedBody(req: VercelRequest): Promise<unknown> {
   return JSON.parse(raw);
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
+export default async function handler(
+  req: VercelRequest,
+  res: ServerlessResponseLike
+) {
+  applyJsonHeaders(res);
 
   if (req.method === 'OPTIONS') {
-    res.status(204).end();
+    sendEmpty(res, 204);
     return;
   }
 
   const authHeader =
-    typeof req.headers.authorization === 'string'
+    typeof req.headers?.authorization === 'string'
       ? req.headers.authorization
       : undefined;
 
@@ -60,7 +61,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         searchEmail = parsedUrl.searchParams.get('q') ?? undefined;
       }
       const result = await handleAdminListCustomersRequest(authHeader, searchEmail);
-      res.status(result.statusCode).json(result.body);
+      sendJson(res, result.statusCode, result.body);
       return;
     }
 
@@ -69,17 +70,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       try {
         body = await readParsedBody(req);
       } catch {
-        res.status(400).json({ error: 'Format data permintaan JSON tidak valid.' });
+        sendJson(res, 400, { error: 'Format data permintaan JSON tidak valid.' });
         return;
       }
       const result = await handleAdminManageCustomerRequest(body, authHeader);
-      res.status(result.statusCode).json(result.body);
+      sendJson(res, result.statusCode, result.body);
       return;
     }
 
-    res.status(405).json({ error: 'Metode tidak diizinkan.' });
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
   } catch (error) {
-    console.error('[/api/admin/customers] Unhandled error:', error);
-    res.status(500).json({ error: 'Terjadi gangguan pada endpoint admin.' });
+    const errName = error instanceof Error ? error.name : 'UnknownError';
+    console.error(`[/api/admin/customers] Unhandled error (${errName}).`);
+    sendJson(res, 500, {
+      error: 'Terjadi gangguan pada endpoint admin.',
+      code: 'INTERNAL_SERVER_ERROR',
+    });
   }
 }

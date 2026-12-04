@@ -1,14 +1,16 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { cert, getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 import {
-  FieldValue,
-  getFirestore as getAdminFirestore,
-  Timestamp,
-  type Firestore,
-} from 'firebase-admin/firestore';
+  cert,
+  getApp,
+  getApps,
+  initializeApp,
+  type App,
+  type ServiceAccount,
+} from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import type { Firestore } from 'firebase-admin/firestore';
 import type {
   AdminActionType,
   CustomerAccessStatus,
@@ -16,14 +18,20 @@ import type {
   CustomerRecord,
 } from '../types.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
 
 interface FirebaseAppletConfig {
   projectId: string;
   firestoreDatabaseId?: string;
+}
+
+interface ParsedServiceAccountCredentials {
+  serviceAccount: ServiceAccount & {
+    project_id?: string;
+    client_email?: string;
+    private_key?: string;
+  };
+  projectId: string;
 }
 
 export interface VerifiedCaller {
@@ -48,35 +56,242 @@ export class AuthAccessError extends Error {
 let cachedConfig: FirebaseAppletConfig | null = null;
 let cachedAdminApp: App | null = null;
 let cachedAdminDb: Firestore | null = null;
+let cachedFirestoreModule: typeof import('firebase-admin/firestore') | null = null;
 let hasServiceAccount = false;
 
-function loadFirebaseConfig(): FirebaseAppletConfig {
-  if (cachedConfig) return cachedConfig;
+/**
+ * Resolve module directory safely in BOTH ESM (tsx / Node ESM) and CJS (Vercel @vercel/node / esbuild).
+ * Never throws when import.meta.url is undefined in CommonJS bundles.
+ */
+function resolveSafeModuleDir(): string | null {
+  try {
+    if (typeof __dirname === 'string' && __dirname.length > 0) {
+      return __dirname;
+    }
+  } catch {
+    // Ignore ReferenceError in strict ESM
+  }
 
-  const envProjectId = process.env.FIREBASE_PROJECT_ID?.trim();
-  const envDbId = process.env.FIREBASE_DATABASE_ID?.trim();
+  try {
+    const metaUrl = import.meta?.url;
+    if (typeof metaUrl === 'string' && metaUrl.startsWith('file:')) {
+      return path.dirname(fileURLToPath(metaUrl));
+    }
+  } catch {
+    // Ignore when import.meta.url is unavailable in CJS
+  }
 
-  const candidatePaths = [
-    path.resolve(process.cwd(), 'firebase-applet-config.json'),
-    path.resolve(__dirname, '../../firebase-applet-config.json'),
-  ];
+  return null;
+}
 
-  let fileConfig: Partial<FirebaseAppletConfig> = {};
-  for (const configPath of candidatePaths) {
-    if (fs.existsSync(configPath)) {
-      try {
-        fileConfig = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Partial<FirebaseAppletConfig>;
-        break;
-      } catch {
-        // Continue checking fallback path
+function stripOuterQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    // Only strip outer single quotes, or double quotes if inner content starts with { (double-wrapped)
+    const inner = trimmed.slice(1, -1).trim();
+    if (trimmed.startsWith("'") || inner.startsWith('{') || inner.startsWith('eyJ')) {
+      return inner;
+    }
+  }
+  return trimmed;
+}
+
+function tryJsonParseServiceAccount(input: string): Record<string, unknown> | null {
+  const candidates: string[] = [input];
+
+  // Handle raw literal newlines accidentally pasted inside JSON string values (e.g. private_key)
+  const escapedControlNewlines = input.replace(/\r?\n/g, '\\n');
+  if (escapedControlNewlines !== input) {
+    candidates.push(escapedControlNewlines);
+  }
+
+  for (const candidate of candidates) {
+    try {
+      let parsed: unknown = JSON.parse(candidate);
+      if (typeof parsed === 'string') {
+        parsed = JSON.parse(parsed);
       }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Try next candidate
     }
   }
 
-  const projectId = envProjectId || fileConfig.projectId || '';
+  return null;
+}
+
+function normalizePrivateKey(rawKey: string): string {
+  return rawKey
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\r\n/g, '\n')
+    .trim();
+}
+
+function parseServiceAccountFromEnv(): ParsedServiceAccountCredentials | null {
+  const rawEnv = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+
+  if (rawEnv) {
+    let cleaned = stripOuterQuotes(rawEnv);
+
+    // Support base64-encoded service account JSON
+    if (!cleaned.startsWith('{')) {
+      try {
+        const decoded = Buffer.from(cleaned, 'base64').toString('utf8').trim();
+        if (decoded.startsWith('{')) {
+          cleaned = decoded;
+        }
+      } catch {
+        // Not valid base64; will fail JSON parsing below with a safe diagnostic error
+      }
+    }
+
+    const parsedObj = tryJsonParseServiceAccount(cleaned);
+    if (!parsedObj) {
+      console.error(
+        '[firebaseServer] FIREBASE_SERVICE_ACCOUNT_JSON gagal diparsing sebagai objek JSON.'
+      );
+      throw new AuthAccessError(
+        'Konfigurasi kredensial server Firebase (FIREBASE_SERVICE_ACCOUNT_JSON) tidak valid. Pastikan berisi JSON Service Account yang utuh.',
+        500,
+        'INVALID_SERVICE_ACCOUNT'
+      );
+    }
+
+    const projectId = String(parsedObj.project_id ?? parsedObj.projectId ?? '').trim();
+    const clientEmail = String(parsedObj.client_email ?? parsedObj.clientEmail ?? '').trim();
+    const rawPrivateKey = String(parsedObj.private_key ?? parsedObj.privateKey ?? '').trim();
+    const privateKey = normalizePrivateKey(rawPrivateKey);
+
+    if (!projectId || !clientEmail || !privateKey) {
+      console.error(
+        '[firebaseServer] FIREBASE_SERVICE_ACCOUNT_JSON missing required fields:',
+        JSON.stringify({
+          hasProjectId: Boolean(projectId),
+          hasClientEmail: Boolean(clientEmail),
+          hasPrivateKey: Boolean(privateKey),
+        })
+      );
+      throw new AuthAccessError(
+        'Kredensial server Firebase tidak lengkap (pastikan project_id, client_email, dan private_key tersedia).',
+        500,
+        'INVALID_SERVICE_ACCOUNT'
+      );
+    }
+
+    if (!privateKey.includes('BEGIN') || !privateKey.includes('PRIVATE KEY')) {
+      console.error(
+        '[firebaseServer] FIREBASE_SERVICE_ACCOUNT_JSON private_key is not in valid PEM format.'
+      );
+      throw new AuthAccessError(
+        'Format private_key pada kredensial Firebase server tidak valid.',
+        500,
+        'INVALID_SERVICE_ACCOUNT'
+      );
+    }
+
+    return {
+      projectId,
+      serviceAccount: {
+        projectId,
+        clientEmail,
+        privateKey,
+        project_id: projectId,
+        client_email: clientEmail,
+        private_key: privateKey,
+      },
+    };
+  }
+
+  // Optional fallback: separate server environment variables
+  const splitProjectId = process.env.FIREBASE_PROJECT_ID?.trim() || '';
+  const splitClientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim() || '';
+  const splitPrivateKeyRaw = process.env.FIREBASE_PRIVATE_KEY?.trim() || '';
+
+  if (splitClientEmail && splitPrivateKeyRaw) {
+    const privateKey = normalizePrivateKey(stripOuterQuotes(splitPrivateKeyRaw));
+    if (!privateKey.includes('BEGIN') || !privateKey.includes('PRIVATE KEY')) {
+      console.error('[firebaseServer] FIREBASE_PRIVATE_KEY is not in valid PEM format.');
+      throw new AuthAccessError(
+        'Format FIREBASE_PRIVATE_KEY tidak valid.',
+        500,
+        'INVALID_SERVICE_ACCOUNT'
+      );
+    }
+    const projectId = splitProjectId || loadConfigFileOnly().projectId || '';
+    if (!projectId) {
+      throw new AuthAccessError(
+        'FIREBASE_PROJECT_ID wajib diisi saat menggunakan FIREBASE_CLIENT_EMAIL & FIREBASE_PRIVATE_KEY.',
+        500,
+        'FIREBASE_NOT_CONFIGURED'
+      );
+    }
+
+    return {
+      projectId,
+      serviceAccount: {
+        projectId,
+        clientEmail: splitClientEmail,
+        privateKey,
+        project_id: projectId,
+        client_email: splitClientEmail,
+        private_key: privateKey,
+      },
+    };
+  }
+
+  return null;
+}
+
+function loadConfigFileOnly(): Partial<FirebaseAppletConfig> {
+  const safeDir = resolveSafeModuleDir();
+  const candidatePaths = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    ...(safeDir ? [path.resolve(safeDir, '../../firebase-applet-config.json')] : []),
+    path.resolve(process.cwd(), '../firebase-applet-config.json'),
+  ];
+
+  for (const configPath of candidatePaths) {
+    try {
+      if (fs.existsSync(configPath)) {
+        const parsed = JSON.parse(
+          fs.readFileSync(configPath, 'utf8')
+        ) as Partial<FirebaseAppletConfig>;
+        if (parsed && typeof parsed === 'object') {
+          return parsed;
+        }
+      }
+    } catch {
+      // Continue checking fallback path
+    }
+  }
+
+  return {};
+}
+
+function loadFirebaseConfig(serviceAccountProjectId?: string): FirebaseAppletConfig {
+  if (cachedConfig) return cachedConfig;
+
+  const envProjectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.VITE_FIREBASE_PROJECT_ID?.trim();
+  const envDbId =
+    process.env.FIREBASE_DATABASE_ID?.trim() ||
+    process.env.VITE_FIREBASE_DATABASE_ID?.trim();
+
+  const fileConfig = loadConfigFileOnly();
+
+  const projectId =
+    envProjectId || fileConfig.projectId || serviceAccountProjectId || '';
+
   if (!projectId || projectId === 'remixed-project-id') {
     throw new AuthAccessError(
-      'Konfigurasi Firebase projectId belum tersedia di server.',
+      'Konfigurasi Firebase projectId belum tersedia di server. Pastikan FIREBASE_PROJECT_ID atau firebase-applet-config.json tersedia.',
       503,
       'FIREBASE_NOT_CONFIGURED'
     );
@@ -89,25 +304,34 @@ function loadFirebaseConfig(): FirebaseAppletConfig {
   return cachedConfig;
 }
 
-function getFirebaseAdminApp(): { app: App; db: Firestore | null; config: FirebaseAppletConfig } {
-  const config = loadFirebaseConfig();
+function getFirebaseAdminApp(): {
+  app: App;
+  config: FirebaseAppletConfig;
+  hasServiceAccount: boolean;
+} {
+  const parsedCreds = parseServiceAccountFromEnv();
+  const config = loadFirebaseConfig(parsedCreds?.projectId);
 
   if (!cachedAdminApp) {
-    const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
     if (getApps().length > 0) {
       cachedAdminApp = getApp();
-    } else if (rawServiceAccount) {
+      hasServiceAccount = Boolean(
+        (cachedAdminApp.options as { credential?: unknown })?.credential
+      );
+    } else if (parsedCreds) {
       try {
-        const parsedCred = JSON.parse(rawServiceAccount);
         cachedAdminApp = initializeApp({
-          credential: cert(parsedCred),
+          credential: cert(parsedCreds.serviceAccount),
           projectId: config.projectId,
         });
         hasServiceAccount = true;
       } catch (err) {
-        console.error('[firebaseServer] Invalid FIREBASE_SERVICE_ACCOUNT_JSON:', err);
+        const errName = err instanceof Error ? err.name : 'CredentialInitError';
+        console.error(
+          `[firebaseServer] Gagal menginisialisasi Firebase Admin credential (${errName}).`
+        );
         throw new AuthAccessError(
-          'Konfigurasi kredensial server Firebase tidak valid.',
+          'Gagal menginisialisasi kredensial server Firebase. Periksa kembali format FIREBASE_SERVICE_ACCOUNT_JSON.',
           500,
           'INVALID_SERVICE_ACCOUNT'
         );
@@ -120,15 +344,68 @@ function getFirebaseAdminApp(): { app: App; db: Firestore | null; config: Fireba
     }
   }
 
-  if (hasServiceAccount && !cachedAdminDb) {
-    const dbId = config.firestoreDatabaseId;
-    cachedAdminDb =
-      dbId && dbId !== '(default)'
-        ? getAdminFirestore(cachedAdminApp, dbId)
-        : getAdminFirestore(cachedAdminApp);
+  return { app: cachedAdminApp, config, hasServiceAccount };
+}
+
+async function getAdminDbAndModule(): Promise<{
+  db: Firestore | null;
+  firestoreMod: typeof import('firebase-admin/firestore') | null;
+  config: FirebaseAppletConfig;
+}> {
+  const { app, config, hasServiceAccount: canUseAdminDb } = getFirebaseAdminApp();
+
+  if (!canUseAdminDb) {
+    return { db: null, firestoreMod: null, config };
   }
 
-  return { app: cachedAdminApp, db: cachedAdminDb, config };
+  try {
+    if (!cachedFirestoreModule) {
+      cachedFirestoreModule = await import('firebase-admin/firestore');
+    }
+    if (!cachedAdminDb) {
+      const dbId = config.firestoreDatabaseId;
+      cachedAdminDb =
+        dbId && dbId !== '(default)'
+          ? cachedFirestoreModule.getFirestore(app, dbId)
+          : cachedFirestoreModule.getFirestore(app);
+    }
+    return { db: cachedAdminDb, firestoreMod: cachedFirestoreModule, config };
+  } catch (err) {
+    const errName = err instanceof Error ? err.name : 'FirestoreInitError';
+    console.error(`[firebaseServer] Gagal menginisialisasi Firestore Admin SDK (${errName}).`);
+    throw new AuthAccessError(
+      'Gagal menginisialisasi layanan Firestore di server.',
+      500,
+      'FIRESTORE_INIT_FAILED'
+    );
+  }
+}
+
+export function getServerFirebaseHealthFlags(): {
+  firebaseProjectConfigured: boolean;
+  firebaseAdminCredentialConfigured: boolean;
+  adminEmailsConfigured: boolean;
+} {
+  let firebaseProjectConfigured = false;
+  let firebaseAdminCredentialConfigured = false;
+
+  try {
+    const parsed = parseServiceAccountFromEnv();
+    firebaseAdminCredentialConfigured = Boolean(parsed);
+    const cfg = loadFirebaseConfig(parsed?.projectId);
+    firebaseProjectConfigured = Boolean(cfg.projectId);
+  } catch {
+    const fileCfg = loadConfigFileOnly();
+    firebaseProjectConfigured = Boolean(
+      process.env.FIREBASE_PROJECT_ID?.trim() || fileCfg.projectId
+    );
+  }
+
+  return {
+    firebaseProjectConfigured,
+    firebaseAdminCredentialConfigured,
+    adminEmailsConfigured: getAdminEmails().length > 0,
+  };
 }
 
 export function getAdminEmails(): string[] {
@@ -195,16 +472,19 @@ export async function verifyCallerToken(
 
 function toIsoStringOrNull(val: unknown): string | null {
   if (!val) return null;
-  if (val instanceof Timestamp) {
-    return val.toDate().toISOString();
-  }
   if (typeof val === 'string') {
     const d = new Date(val);
     return Number.isNaN(d.getTime()) ? null : d.toISOString();
   }
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val.toISOString();
+  }
   if (typeof val === 'object' && val !== null && 'toDate' in val) {
     const fn = (val as { toDate: () => Date }).toDate;
-    return fn().toISOString();
+    if (typeof fn === 'function') {
+      const d = fn.call(val);
+      return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    }
   }
   return null;
 }
@@ -431,24 +711,42 @@ async function restCreateUsageLog(
   }
 }
 
+function mapAdminFirestoreError(err: unknown, context: string): AuthAccessError {
+  if (err instanceof AuthAccessError) return err;
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code: unknown }).code)
+      : 'UNKNOWN';
+  console.error(`[firebaseServer] Admin Firestore error during ${context} (code: ${code}).`);
+  return new AuthAccessError(
+    `Gagal mengakses database Firestore di server (kode: ${code}). Pastikan FIREBASE_SERVICE_ACCOUNT_JSON memiliki izin akses Firestore pada project yang benar.`,
+    502,
+    'FIRESTORE_ADMIN_ERROR'
+  );
+}
+
 // --- Public Server API Functions ---
 
 export async function getCustomerRecordForCaller(
   caller: VerifiedCaller
 ): Promise<CustomerRecord | null> {
-  const { db, config } = getFirebaseAdminApp();
+  const { db, config } = await getAdminDbAndModule();
   const nowMs = Date.now();
 
   if (db) {
-    const snap = await db.collection('customers').doc(caller.uid).get();
-    if (!snap.exists) return null;
-    const raw = snap.data() as Record<string, unknown>;
-    const logsSnap = await db
-      .collection('ai_usage_logs')
-      .where('uid', '==', caller.uid)
-      .select('uid')
-      .get();
-    return mapRawFieldsToCustomer(caller.uid, raw, logsSnap.size, nowMs);
+    try {
+      const snap = await db.collection('customers').doc(caller.uid).get();
+      if (!snap.exists) return null;
+      const raw = snap.data() as Record<string, unknown>;
+      const logsSnap = await db
+        .collection('ai_usage_logs')
+        .where('uid', '==', caller.uid)
+        .select('uid')
+        .get();
+      return mapRawFieldsToCustomer(caller.uid, raw, logsSnap.size, nowMs);
+    } catch (err) {
+      throw mapAdminFirestoreError(err, 'getCustomerRecordForCaller');
+    }
   }
 
   const restDoc = await restGetDocument(config, caller.rawToken, `customers/${caller.uid}`);
@@ -520,22 +818,26 @@ export async function recordCustomerAiUsage(
   caller: VerifiedCaller,
   category: string
 ): Promise<CustomerQuotaInfo> {
-  const { db, config } = getFirebaseAdminApp();
+  const { db, firestoreMod, config } = await getAdminDbAndModule();
 
-  if (db) {
-    const batch = db.batch();
-    const logRef = db.collection('ai_usage_logs').doc();
-    batch.set(logRef, {
-      uid: caller.uid,
-      category: category.slice(0, 60) || 'Semua Kategori',
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    const custRef = db.collection('customers').doc(caller.uid);
-    batch.update(custRef, {
-      aiUsageCount: FieldValue.increment(1),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    await batch.commit();
+  if (db && firestoreMod) {
+    try {
+      const batch = db.batch();
+      const logRef = db.collection('ai_usage_logs').doc();
+      batch.set(logRef, {
+        uid: caller.uid,
+        category: category.slice(0, 60) || 'Semua Kategori',
+        createdAt: firestoreMod.FieldValue.serverTimestamp(),
+      });
+      const custRef = db.collection('customers').doc(caller.uid);
+      batch.update(custRef, {
+        aiUsageCount: firestoreMod.FieldValue.increment(1),
+        updatedAt: firestoreMod.FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+    } catch (err) {
+      throw mapAdminFirestoreError(err, 'recordCustomerAiUsage');
+    }
   } else {
     await restCreateUsageLog(config, caller.rawToken, caller.uid, category);
   }
@@ -562,28 +864,32 @@ export async function adminListCustomers(
     );
   }
 
-  const { db, config } = getFirebaseAdminApp();
+  const { db, config } = await getAdminDbAndModule();
   const nowMs = Date.now();
   const usageMap = new Map<string, number>();
   const customers: CustomerRecord[] = [];
 
   if (db) {
-    const [custSnap, logsSnap] = await Promise.all([
-      db.collection('customers').get(),
-      db.collection('ai_usage_logs').select('uid').get(),
-    ]);
+    try {
+      const [custSnap, logsSnap] = await Promise.all([
+        db.collection('customers').get(),
+        db.collection('ai_usage_logs').select('uid').get(),
+      ]);
 
-    logsSnap.forEach((doc) => {
-      const uid = String(doc.get('uid') ?? '');
-      if (uid) usageMap.set(uid, (usageMap.get(uid) ?? 0) + 1);
-    });
+      logsSnap.forEach((doc) => {
+        const uid = String(doc.get('uid') ?? '');
+        if (uid) usageMap.set(uid, (usageMap.get(uid) ?? 0) + 1);
+      });
 
-    custSnap.forEach((doc) => {
-      const raw = doc.data() as Record<string, unknown>;
-      customers.push(
-        mapRawFieldsToCustomer(doc.id, raw, usageMap.get(doc.id) ?? 0, nowMs)
-      );
-    });
+      custSnap.forEach((doc) => {
+        const raw = doc.data() as Record<string, unknown>;
+        customers.push(
+          mapRawFieldsToCustomer(doc.id, raw, usageMap.get(doc.id) ?? 0, nowMs)
+        );
+      });
+    } catch (err) {
+      throw mapAdminFirestoreError(err, 'adminListCustomers');
+    }
   } else {
     const baseUrl = getRestBaseUrl(config);
     const [custRes, logsRes] = await Promise.all([
@@ -656,7 +962,7 @@ export async function adminManageCustomer(
     throw new AuthAccessError('ID pelanggan tidak valid.', 400, 'INVALID_CUSTOMER_ID');
   }
 
-  const { db, config } = getFirebaseAdminApp();
+  const { db, firestoreMod, config } = await getAdminDbAndModule();
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const expiryIso = new Date(nowMs + NINETY_DAYS_MS).toISOString();
@@ -664,8 +970,12 @@ export async function adminManageCustomer(
   // Read current customer record first
   let existingData: Record<string, unknown> | null = null;
   if (db) {
-    const snap = await db.collection('customers').doc(cleanUid).get();
-    if (snap.exists) existingData = snap.data() as Record<string, unknown>;
+    try {
+      const snap = await db.collection('customers').doc(cleanUid).get();
+      if (snap.exists) existingData = snap.data() as Record<string, unknown>;
+    } catch (err) {
+      throw mapAdminFirestoreError(err, 'adminManageCustomer:read');
+    }
   } else {
     const restDoc = await restGetDocument(config, caller.rawToken, `customers/${cleanUid}`);
     if (restDoc) existingData = restDocToMap(restDoc).data;
@@ -713,17 +1023,25 @@ export async function adminManageCustomer(
     throw new AuthAccessError('Tindakan admin tidak dikenali.', 400, 'INVALID_ACTION');
   }
 
-  if (db) {
-    await db
-      .collection('customers')
-      .doc(cleanUid)
-      .update({
-        status: nextStatus,
-        activationDate: nextActivationIso ? Timestamp.fromDate(new Date(nextActivationIso)) : null,
-        expiryDate: nextExpiryIso ? Timestamp.fromDate(new Date(nextExpiryIso)) : null,
-        aiQuotaLimit: nextQuotaLimit,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+  if (db && firestoreMod) {
+    try {
+      await db
+        .collection('customers')
+        .doc(cleanUid)
+        .update({
+          status: nextStatus,
+          activationDate: nextActivationIso
+            ? firestoreMod.Timestamp.fromDate(new Date(nextActivationIso))
+            : null,
+          expiryDate: nextExpiryIso
+            ? firestoreMod.Timestamp.fromDate(new Date(nextExpiryIso))
+            : null,
+          aiQuotaLimit: nextQuotaLimit,
+          updatedAt: firestoreMod.FieldValue.serverTimestamp(),
+        });
+    } catch (err) {
+      throw mapAdminFirestoreError(err, 'adminManageCustomer:update');
+    }
   } else {
     const dbIdRaw = config.firestoreDatabaseId || '(default)';
     const dbId = encodeURIComponent(dbIdRaw);
@@ -768,8 +1086,7 @@ export async function adminManageCustomer(
     });
 
     if (!res.ok) {
-      const errBody = await res.text();
-      console.error('[firebaseServer] adminManageCustomer REST failed:', res.status, errBody);
+      console.error('[firebaseServer] adminManageCustomer REST failed with status:', res.status);
       throw new AuthAccessError(
         'Gagal memperbarui data pelanggan di Firestore.',
         res.status === 403 ? 403 : 502,
