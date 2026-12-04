@@ -2,6 +2,12 @@ import {
   GeminiServiceError,
   generateRecipesWithGemini,
 } from './geminiRecipeService.ts';
+import {
+  AuthAccessError,
+  recordCustomerAiUsage,
+  verifyCallerToken,
+  verifyCustomerCanUseAi,
+} from './firebaseServer.ts';
 import type { RecipeGenerationResult, RecipeRequestPayload } from '../types.ts';
 
 const ALLOWED_CATEGORIES = new Set([
@@ -39,13 +45,21 @@ function normalizeStringArray(input: unknown, maxItems: number, maxLen: number):
 
 export interface HandlerResponse {
   statusCode: number;
-  body: RecipeGenerationResult | { error: string };
+  body: RecipeGenerationResult | { error: string; code?: string };
 }
 
 export async function handleGenerateRecipesRequest(
-  rawBody: unknown
+  rawBody: unknown,
+  authorizationHeader?: string
 ): Promise<HandlerResponse> {
   try {
+    // 1. Server-side Firebase Authentication verification
+    const caller = await verifyCallerToken(authorizationHeader);
+
+    // 2. Server-side 90-day active status, expiryDate, and AI usage quota verification
+    await verifyCustomerCanUseAi(caller);
+
+    // 3. Validate request body
     const body = rawBody as Partial<RecipeRequestPayload> | undefined;
 
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -97,7 +111,11 @@ export async function handleGenerateRecipesRequest(
       excludeRecipeNames,
     };
 
+    // 4. Call Gemini API securely from server
     const recipes = await generateRecipesWithGemini(payload);
+
+    // 5. Record usage after successful generation
+    const quota = await recordCustomerAiUsage(caller, category);
 
     const result: RecipeGenerationResult = {
       recipes,
@@ -106,6 +124,7 @@ export async function handleGenerateRecipesRequest(
       category,
       servings,
       generatedAt: new Date().toISOString(),
+      quota,
     };
 
     return {
@@ -113,6 +132,13 @@ export async function handleGenerateRecipesRequest(
       body: result,
     };
   } catch (error) {
+    if (error instanceof AuthAccessError) {
+      return {
+        statusCode: error.statusCode,
+        body: { error: error.message, code: error.code },
+      };
+    }
+
     if (error instanceof GeminiServiceError) {
       return {
         statusCode: error.statusCode,

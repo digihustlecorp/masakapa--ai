@@ -27,10 +27,12 @@ interface IngredientPanelProps {
   basicPantry: BasicPantryItem[];
   isLoading: boolean;
   validationError: string | null;
+  aiAccessBlockedReason?: string | null;
   onPendingInputChange: (value: string) => void;
   onAddIngredients: (items: string[]) => void;
   onRemoveIngredient: (index: number) => void;
   onClearIngredients: () => void;
+  onResetAll: () => void;
   onSelectPreset: (preset: ExamplePreset) => void;
   onCategoryChange: (category: FoodCategory) => void;
   onServingsChange: (servings: number) => void;
@@ -47,10 +49,12 @@ export function IngredientPanel({
   basicPantry,
   isLoading,
   validationError,
+  aiAccessBlockedReason,
   onPendingInputChange,
   onAddIngredients,
   onRemoveIngredient,
   onClearIngredients,
+  onResetAll,
   onSelectPreset,
   onCategoryChange,
   onServingsChange,
@@ -95,13 +99,25 @@ export function IngredientPanel({
       className="bg-white border border-[#E4D9CE] rounded-xl p-5 sm:p-6 space-y-6"
     >
       {/* Section Header */}
-      <div className="border-b border-[#E4D9CE] pb-4">
-        <h2 className="text-base font-bold text-[#24160E]">
-          Bahan di Kulkas & Dapur Anda
-        </h2>
-        <p className="mt-1 text-sm text-[#734B2D]">
-          Masukkan bahan yang tersedia agar AI merekomendasikan masakan yang paling pas.
-        </p>
+      <div className="border-b border-[#E4D9CE] pb-4 flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold text-[#24160E]">
+            Bahan di Kulkas & Dapur Anda
+          </h2>
+          <p className="mt-1 text-sm text-[#734B2D]">
+            Masukkan bahan yang tersedia agar AI merekomendasikan masakan yang paling pas.
+          </p>
+        </div>
+        {(ingredients.length > 0 || pendingInput.trim().length > 0) && (
+          <button
+            type="button"
+            onClick={onResetAll}
+            disabled={isLoading}
+            className="px-2.5 py-1.5 text-xs font-semibold text-[#5C3A21] bg-[#F5F0EB] hover:bg-[#EDE4DC] border border-[#DECBB8] rounded-lg whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            Reset Bahan
+          </button>
+        )}
       </div>
 
       {/* Ingredient Input Box */}
@@ -350,12 +366,22 @@ export function IngredientPanel({
         </div>
       )}
 
+      {aiAccessBlockedReason && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 p-3.5 rounded-lg bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-xs sm:text-sm"
+        >
+          <AlertCircle className="w-4.5 h-4.5 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{aiAccessBlockedReason}</span>
+        </div>
+      )}
+
       {/* Primary Submit CTA */}
       <button
         type="button"
         onClick={onSubmit}
-        disabled={isLoading}
-        className="w-full min-h-[48px] px-5 py-3 inline-flex items-center justify-center gap-2.5 text-sm sm:text-base font-semibold text-white bg-[#5C3A21] hover:bg-[#4D3120] active:bg-[#362216] disabled:bg-[#8B6142] disabled:cursor-wait rounded-lg transition-colors cursor-pointer"
+        disabled={isLoading || Boolean(aiAccessBlockedReason)}
+        className="w-full min-h-[48px] px-5 py-3 inline-flex items-center justify-center gap-2.5 text-sm sm:text-base font-semibold text-white bg-[#5C3A21] hover:bg-[#4D3120] active:bg-[#362216] disabled:bg-[#A98467] disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
       >
         {isLoading ? (
           <>

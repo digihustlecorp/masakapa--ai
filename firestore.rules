@@ -1,0 +1,222 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Verified admin identity check (no get()/exists() so safe for list queries)
+    function isAdminToken() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'digihustlecorp@gmail.com';
+    }
+
+    // Explicit admins collection lookup for single-doc operations
+    function isAdmin() {
+      return isAdminToken()
+        || (isSignedIn()
+          && request.auth.token.email_verified == true
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidStatus(status) {
+      return status in ['pending', 'active', 'expired', 'suspended'];
+    }
+
+    function isValidCustomerShape(data, customerId) {
+      return data.keys().hasAll([
+          'uid',
+          'nama',
+          'email',
+          'status',
+          'activationDate',
+          'expiryDate',
+          'aiQuotaLimit',
+          'aiUsageCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'nama',
+          'email',
+          'status',
+          'activationDate',
+          'expiryDate',
+          'aiQuotaLimit',
+          'aiUsageCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == customerId
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.nama is string
+        && data.nama.size() >= 1 && data.nama.size() <= 100
+        && data.email is string
+        && data.email.size() >= 3 && data.email.size() <= 160
+        && data.status is string
+        && isValidStatus(data.status)
+        && (data.activationDate == null || data.activationDate is timestamp)
+        && (data.expiryDate == null || data.expiryDate is timestamp)
+        && data.aiQuotaLimit is int
+        && data.aiQuotaLimit >= 0 && data.aiQuotaLimit <= 10000
+        && data.aiUsageCount is int
+        && data.aiUsageCount >= 0 && data.aiUsageCount <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerCreate(data, customerId) {
+      return isValidCustomerShape(data, customerId)
+        && data.uid == request.auth.uid
+        && data.email == request.auth.token.email
+        && data.status == 'pending'
+        && data.activationDate == null
+        && data.expiryDate == null
+        && data.aiQuotaLimit == 30
+        && data.aiUsageCount == 0
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCustomerUpdate(newData, oldData, customerId) {
+      return isValidCustomerShape(newData, customerId)
+        && newData.uid == oldData.uid
+        && newData.email == oldData.email
+        && newData.createdAt == oldData.createdAt
+        && newData.updatedAt == request.time;
+    }
+
+    function isValidFavoriteRecipe(data, recipeId) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'description',
+          'estimatedTime',
+          'difficulty',
+          'servings',
+          'ingredients',
+          'missingIngredients',
+          'steps',
+          'cookingTips',
+          'savedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'description',
+          'estimatedTime',
+          'estimatedCost',
+          'difficulty',
+          'servings',
+          'ingredients',
+          'missingIngredients',
+          'steps',
+          'cookingTips',
+          'savedAt'
+        ])
+        && data.id is string
+        && data.id == recipeId
+        && data.id.size() >= 1 && data.id.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.description is string && data.description.size() <= 1000
+        && data.estimatedTime is string && data.estimatedTime.size() <= 60
+        && (!('estimatedCost' in data) || (data.estimatedCost is string && data.estimatedCost.size() <= 80))
+        && data.difficulty is string && data.difficulty in ['Mudah', 'Sedang', 'Sulit']
+        && data.servings is int && data.servings >= 1 && data.servings <= 20
+        && data.ingredients is list && data.ingredients.size() <= 50
+        && data.missingIngredients is list && data.missingIngredients.size() <= 50
+        && data.steps is list && data.steps.size() >= 1 && data.steps.size() <= 40
+        && data.cookingTips is string && data.cookingTips.size() <= 1000
+        && data.savedAt is string && data.savedAt.size() <= 64;
+    }
+
+    function isValidUsageLog(data) {
+      return data.keys().hasAll(['uid', 'category', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'category', 'createdAt'])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.category is string
+        && data.category.size() >= 1 && data.category.size() <= 60
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    // Customers Collection
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && isSignedIn() && (isOwner(customerId) || isAdmin());
+      allow list: if isSignedIn() && isAdminToken();
+      allow create: if isValidId(customerId) && isOwner(customerId) && isValidCustomerCreate(incoming(), customerId);
+      allow update: if isValidId(customerId)
+        && isSignedIn()
+        && isValidCustomerUpdate(incoming(), existing(), customerId)
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'nama',
+            'status',
+            'activationDate',
+            'expiryDate',
+            'aiQuotaLimit',
+            'aiUsageCount',
+            'updatedAt'
+          ]))
+          || (isOwner(customerId) && incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'updatedAt']))
+        );
+      allow delete: if false;
+
+      // Customer Favorites Subcollection
+      match /favorites/{recipeId} {
+        allow get: if isValidId(customerId) && isValidId(recipeId) && isOwner(customerId);
+        allow list: if isValidId(customerId) && isOwner(customerId);
+        allow create: if isValidId(customerId) && isValidId(recipeId) && isOwner(customerId) && isValidFavoriteRecipe(incoming(), recipeId);
+        allow update: if isValidId(customerId) && isValidId(recipeId) && isOwner(customerId) && isValidFavoriteRecipe(incoming(), recipeId);
+        allow delete: if isValidId(customerId) && isValidId(recipeId) && isOwner(customerId);
+      }
+    }
+
+    // Append-Only AI Usage Logs
+    match /ai_usage_logs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdminToken());
+      allow create: if isValidId(logId) && isSignedIn() && isValidUsageLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // Admins Marker Collection (read own admin marker only)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isSignedIn() && isOwner(adminId);
+      allow list, create, update, delete: if false;
+    }
+
+    // Connectivity Health Check Document
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, create, update, delete: if false;
+    }
+  }
+}

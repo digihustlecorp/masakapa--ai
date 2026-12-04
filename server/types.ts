@@ -30,6 +30,12 @@ export interface RecipeRequestPayload {
   excludeRecipeNames?: string[];
 }
 
+export interface CustomerQuotaInfo {
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
 export interface RecipeGenerationResult {
   recipes: GeneratedRecipe[];
   usedIngredients: string[];
@@ -37,4 +43,34 @@ export interface RecipeGenerationResult {
   category: string;
   servings: number;
   generatedAt: string;
+  quota?: CustomerQuotaInfo;
+}
+
+export type CustomerAccessStatus = 'pending' | 'active' | 'expired' | 'suspended';
+
+export interface CustomerRecord {
+  uid: string;
+  nama: string;
+  email: string;
+  status: CustomerAccessStatus;
+  effectiveStatus: CustomerAccessStatus;
+  activationDate: string | null;
+  expiryDate: string | null;
+  aiQuotaLimit: number;
+  aiUsageCount: number;
+  remainingDays: number | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export type AdminActionType =
+  | 'activate_90_days'
+  | 'suspend'
+  | 'reactivate'
+  | 'update_quota';
+
+export interface AdminManagePayload {
+  uid: string;
+  action: AdminActionType;
+  aiQuotaLimit?: number;
 }

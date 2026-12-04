@@ -1,13 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { AlertCircle, Loader2 } from 'lucide-react';
+import { auth } from './firebase';
 import { Header, type ActiveView } from './components/Header';
 import { IngredientPanel } from './components/IngredientPanel';
 import { RecipeResultsPanel } from './components/RecipeResultsPanel';
 import { RecipeDetailModal } from './components/RecipeDetailModal';
 import { FavoritesPanel } from './components/FavoritesPanel';
 import { PantryAssumptionsModal } from './components/PantryAssumptionsModal';
+import { AuthPanel } from './components/AuthPanel';
+import { SubscriptionStatusBanner } from './components/SubscriptionStatusBanner';
+import { AdminDashboard } from './components/AdminDashboard';
 import { Footer } from './components/Footer';
+import { fetchAccountMe } from './services/accountApi';
+import {
+  deleteCloudFavorite,
+  ensureCustomerProfile,
+  fetchCloudFavorites,
+  saveCloudFavorite,
+} from './services/customerFirestore';
 import { generateRecipes, RecipeApiError } from './services/recipeApi';
 import { recipeRepository } from './services/storageRepository';
+import type { AccountMeResponse } from './types/account';
 import {
   DEFAULT_BASIC_PANTRY,
   EXAMPLE_PRESETS,
@@ -17,8 +31,21 @@ import {
   type Recipe,
 } from './types/recipe';
 
+function getInitialViewFromLocation(): ActiveView {
+  if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
+    return 'admin';
+  }
+  return 'generator';
+}
+
 export default function App() {
-  const [activeView, setActiveView] = useState<ActiveView>('generator');
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [accountMe, setAccountMe] = useState<AccountMeResponse | null>(null);
+  const [accountLoading, setAccountLoading] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+
+  const [activeView, setActiveView] = useState<ActiveView>(getInitialViewFromLocation);
   const [ingredients, setIngredients] = useState<string[]>([]);
   const [pendingInput, setPendingInput] = useState('');
   const [category, setCategory] = useState<FoodCategory>('Semua Kategori');
@@ -43,16 +70,109 @@ export default function App() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  const syncAccountAndFavorites = useCallback(async (user: User) => {
+    setAccountLoading(true);
+    setAccountError(null);
+    try {
+      await ensureCustomerProfile(user);
+      const token = await user.getIdToken(true);
+      const me = await fetchAccountMe(token);
+      setAccountMe(me);
+
+      try {
+        const cloudFavs = await fetchCloudFavorites(user.uid);
+        if (cloudFavs.length > 0) {
+          setFavorites(cloudFavs);
+        }
+      } catch {
+        // Fallback to local favorites if cloud read unavailable
+      }
+    } catch (err) {
+      setAccountError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memuat status langganan akun Anda.'
+      );
+    } finally {
+      setAccountLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (user) {
+        void syncAccountAndFavorites(user);
+      } else {
+        setAccountMe(null);
+        setAccountError(null);
+        setRecipes([]);
+      }
+    });
     return () => {
+      unsubscribe();
       abortControllerRef.current?.abort();
     };
+  }, [syncAccountAndFavorites]);
+
+  const navigateTo = useCallback((view: ActiveView) => {
+    setActiveView(view);
+    if (typeof window !== 'undefined') {
+      const targetPath = view === 'admin' ? '/admin' : '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState(null, '', targetPath);
+      }
+    }
   }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveView(getInitialViewFromLocation());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    abortControllerRef.current?.abort();
+    await signOut(auth);
+    setAccountMe(null);
+    setRecipes([]);
+    setApiError(null);
+    navigateTo('generator');
+  }, [navigateTo]);
 
   const favoriteNames = useMemo(
     () => new Set(favorites.map((item) => item.name.toLowerCase())),
     [favorites]
   );
+
+  const aiAccessBlockedReason = useMemo(() => {
+    if (!firebaseUser) {
+      return 'Silakan masuk ke akun Anda terlebih dahulu.';
+    }
+    if (accountLoading && !accountMe) {
+      return 'Sedang memeriksa status langganan akun Anda...';
+    }
+    const cust = accountMe?.customer;
+    if (!cust) {
+      return 'Profil akun belum siap. Klik "Perbarui Status" di atas.';
+    }
+    if (cust.effectiveStatus === 'pending') {
+      return 'Akun berstatus Pending. Hubungi admin setelah pembayaran diverifikasi untuk mengaktifkan akses 90 hari.';
+    }
+    if (cust.effectiveStatus === 'expired') {
+      return 'Masa aktif 90 hari Anda telah berakhir (Expired). Hubungi admin untuk memperpanjang.';
+    }
+    if (cust.effectiveStatus === 'suspended') {
+      return 'Akun Anda sedang ditangguhkan (Suspended) oleh admin.';
+    }
+    if (cust.aiUsageCount >= cust.aiQuotaLimit) {
+      return `Kuota penggunaan Chef AI Anda sudah habis (${cust.aiUsageCount}/${cust.aiQuotaLimit}). Hubungi admin untuk penambahan kuota.`;
+    }
+    return null;
+  }, [firebaseUser, accountLoading, accountMe]);
 
   const addIngredients = useCallback((newItems: string[]) => {
     setValidationError(null);
@@ -110,6 +230,11 @@ export default function App() {
       targetServings: number,
       excludeRecipeNames: string[] = []
     ) => {
+      if (!firebaseUser) {
+        setApiError('Silakan masuk ke akun Anda terlebih dahulu.');
+        return;
+      }
+
       abortControllerRef.current?.abort();
       const controller = new AbortController();
       abortControllerRef.current = controller;
@@ -117,13 +242,14 @@ export default function App() {
       setValidationError(null);
       setApiError(null);
       setIsLoading(true);
-      setActiveView('generator');
+      navigateTo('generator');
 
       const enabledPantry = basicPantry
         .filter((item) => item.enabled)
         .map((item) => item.label);
 
       try {
+        const idToken = await firebaseUser.getIdToken();
         const result = await generateRecipes(
           {
             ingredients: targetIngredients,
@@ -132,6 +258,7 @@ export default function App() {
             basicPantry: enabledPantry,
             excludeRecipeNames,
           },
+          idToken,
           controller.signal
         );
 
@@ -139,6 +266,21 @@ export default function App() {
         setUsedIngredients(result.usedIngredients);
         setActiveCategory(result.category);
         setActiveServings(result.servings);
+
+        if (result.quota) {
+          setAccountMe((prev) =>
+            prev && prev.customer
+              ? {
+                  ...prev,
+                  customer: {
+                    ...prev.customer,
+                    aiUsageCount: result.quota!.used,
+                    aiQuotaLimit: result.quota!.limit,
+                  },
+                }
+              : prev
+          );
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           return;
@@ -148,14 +290,26 @@ export default function App() {
             ? err.message
             : 'Terjadi gangguan jaringan saat menghubungi server. Silakan coba lagi.';
         setApiError(message);
+
+        if (
+          err instanceof RecipeApiError &&
+          (err.status === 401 || err.status === 403 || err.status === 429)
+        ) {
+          void syncAccountAndFavorites(firebaseUser);
+        }
       } finally {
         setIsLoading(false);
       }
     },
-    [basicPantry]
+    [firebaseUser, basicPantry, navigateTo, syncAccountAndFavorites]
   );
 
   const handleSearchRecipes = useCallback(() => {
+    if (aiAccessBlockedReason) {
+      setValidationError(aiAccessBlockedReason);
+      return;
+    }
+
     const pendingSplit = pendingInput
       .split(/[,\n]+/)
       .map((s) => s.trim())
@@ -183,25 +337,33 @@ export default function App() {
     }
 
     void executeGeneration(mergedIngredients, category, servings);
-  }, [pendingInput, ingredients, category, servings, executeGeneration]);
+  }, [
+    aiAccessBlockedReason,
+    pendingInput,
+    ingredients,
+    category,
+    servings,
+    executeGeneration,
+  ]);
 
-  const handleSelectPreset = useCallback(
-    (preset: ExamplePreset) => {
-      setValidationError(null);
-      setPendingInput('');
-      setIngredients(preset.ingredients);
-      setCategory(preset.category);
-    },
-    []
-  );
+  const handleSelectPreset = useCallback((preset: ExamplePreset) => {
+    setValidationError(null);
+    setPendingInput('');
+    setIngredients(preset.ingredients);
+    setCategory(preset.category);
+  }, []);
 
   const handleQuickStart = useCallback(() => {
+    if (aiAccessBlockedReason) {
+      setApiError(aiAccessBlockedReason);
+      return;
+    }
     const starter = EXAMPLE_PRESETS[0];
     setIngredients(starter.ingredients);
     setCategory(starter.category);
     setPendingInput('');
     void executeGeneration(starter.ingredients, starter.category, servings);
-  }, [servings, executeGeneration]);
+  }, [aiAccessBlockedReason, servings, executeGeneration]);
 
   const handleRegenerate = useCallback(() => {
     const targetIngredients =
@@ -212,30 +374,43 @@ export default function App() {
     void executeGeneration(targetIngredients, category, servings, excludeNames);
   }, [usedIngredients, ingredients, recipes, category, servings, executeGeneration]);
 
-  const handleToggleFavorite = useCallback((recipe: Recipe) => {
-    setFavorites((prev) => {
-      const exists = prev.some(
+  const handleToggleFavorite = useCallback(
+    (recipe: Recipe) => {
+      const exists = favorites.some(
         (item) => item.name.toLowerCase() === recipe.name.toLowerCase()
       );
-      if (exists) {
-        return recipeRepository.removeFavorite(recipe.name);
-      }
-      return recipeRepository.saveFavorite(recipe);
-    });
-  }, []);
+      const matchingItem = favorites.find(
+        (item) => item.name.toLowerCase() === recipe.name.toLowerCase()
+      );
 
-  const hasInputsOrResults =
-    ingredients.length > 0 || pendingInput.trim().length > 0 || recipes.length > 0;
+      if (exists) {
+        const updated = recipeRepository.removeFavorite(recipe.name);
+        setFavorites(updated);
+        if (firebaseUser && matchingItem) {
+          void deleteCloudFavorite(firebaseUser.uid, matchingItem.id).catch(() => {});
+        }
+      } else {
+        const withSavedAt = { ...recipe, savedAt: new Date().toISOString() };
+        const updated = recipeRepository.saveFavorite(withSavedAt);
+        setFavorites(updated);
+        if (firebaseUser) {
+          void saveCloudFavorite(firebaseUser.uid, withSavedAt).catch(() => {});
+        }
+      }
+    },
+    [favorites, firebaseUser]
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FCFAF8] text-[#24160E]">
       <Header
         activeView={activeView}
         favoritesCount={favorites.length}
-        onNavigate={setActiveView}
+        isAuthenticated={Boolean(firebaseUser)}
+        isAdmin={Boolean(accountMe?.isAdmin)}
+        onNavigate={navigateTo}
         onOpenPantryModal={() => setPantryModalOpen(true)}
-        onPrimaryAction={clearAll}
-        hasInputsOrResults={hasInputsOrResults}
+        onSignOut={() => void handleSignOut()}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
@@ -254,57 +429,127 @@ export default function App() {
           </p>
         </div>
 
-        {activeView === 'generator' ? (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
-            <div className="lg:col-span-5">
-              <IngredientPanel
-                ingredients={ingredients}
-                pendingInput={pendingInput}
-                category={category}
-                servings={servings}
-                basicPantry={basicPantry}
-                isLoading={isLoading}
-                validationError={validationError}
-                onPendingInputChange={(val) => {
-                  setPendingInput(val);
-                  if (validationError) setValidationError(null);
-                }}
-                onAddIngredients={addIngredients}
-                onRemoveIngredient={removeIngredient}
-                onClearIngredients={() => setIngredients([])}
-                onSelectPreset={handleSelectPreset}
-                onCategoryChange={setCategory}
-                onServingsChange={setServings}
-                onTogglePantryItem={handleTogglePantryItem}
-                onResetPantryDefaults={handleResetPantryDefaults}
-                onSubmit={handleSearchRecipes}
-              />
-            </div>
+        {!authReady ? (
+          <div className="bg-white border border-[#E4D9CE] rounded-xl p-12 flex items-center justify-center gap-3 text-sm text-[#734B2D]">
+            <Loader2 className="w-5 h-5 animate-spin text-[#5C3A21]" aria-hidden="true" />
+            <span>Menyiapkan sesi akun Anda...</span>
+          </div>
+        ) : !firebaseUser ? (
+          <AuthPanel
+            onAuthSuccess={() => {
+              if (auth.currentUser) {
+                void syncAccountAndFavorites(auth.currentUser);
+              }
+            }}
+          />
+        ) : (
+          <>
+            {accountError && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-3 p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-sm"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{accountError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void syncAccountAndFavorites(firebaseUser)}
+                  className="text-xs font-semibold underline shrink-0 cursor-pointer"
+                >
+                  Coba Muat Ulang
+                </button>
+              </div>
+            )}
 
-            <div className="lg:col-span-7">
-              <RecipeResultsPanel
-                recipes={recipes}
-                usedIngredients={usedIngredients}
-                activeCategory={activeCategory}
-                activeServings={activeServings}
-                isLoading={isLoading}
-                errorMessage={apiError}
-                favoriteNames={favoriteNames}
-                onRegenerate={handleRegenerate}
-                onRetry={handleSearchRecipes}
-                onQuickStart={handleQuickStart}
+            {accountMe && (
+              <SubscriptionStatusBanner
+                accountMe={accountMe}
+                isRefreshing={accountLoading}
+                onRefreshStatus={() => void syncAccountAndFavorites(firebaseUser)}
+                onOpenAdmin={() => navigateTo('admin')}
+              />
+            )}
+
+            {activeView === 'admin' ? (
+              accountMe?.isAdmin ? (
+                <AdminDashboard
+                  onBackToGenerator={() => navigateTo('generator')}
+                  onCustomerUpdated={() => void syncAccountAndFavorites(firebaseUser)}
+                />
+              ) : (
+                <div className="bg-white border border-[#FECACA] rounded-xl p-8 text-center space-y-3">
+                  <h2 className="text-base font-bold text-[#24160E]">
+                    Akses Halaman Admin Ditolak
+                  </h2>
+                  <p className="text-sm text-[#734B2D]">
+                    Hanya akun admin terverifikasi yang dikonfigurasi di server yang dapat membuka halaman ini.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('generator')}
+                    className="px-4 py-2 text-sm font-semibold text-white bg-[#5C3A21] hover:bg-[#4D3120] rounded-lg cursor-pointer"
+                  >
+                    Kembali ke Generator Resep
+                  </button>
+                </div>
+              )
+            ) : activeView === 'generator' ? (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
+                <div className="lg:col-span-5">
+                  <IngredientPanel
+                    ingredients={ingredients}
+                    pendingInput={pendingInput}
+                    category={category}
+                    servings={servings}
+                    basicPantry={basicPantry}
+                    isLoading={isLoading}
+                    validationError={validationError}
+                    aiAccessBlockedReason={aiAccessBlockedReason}
+                    onPendingInputChange={(val) => {
+                      setPendingInput(val);
+                      if (validationError) setValidationError(null);
+                    }}
+                    onAddIngredients={addIngredients}
+                    onRemoveIngredient={removeIngredient}
+                    onClearIngredients={() => setIngredients([])}
+                    onResetAll={clearAll}
+                    onSelectPreset={handleSelectPreset}
+                    onCategoryChange={setCategory}
+                    onServingsChange={setServings}
+                    onTogglePantryItem={handleTogglePantryItem}
+                    onResetPantryDefaults={handleResetPantryDefaults}
+                    onSubmit={handleSearchRecipes}
+                  />
+                </div>
+
+                <div className="lg:col-span-7">
+                  <RecipeResultsPanel
+                    recipes={recipes}
+                    usedIngredients={usedIngredients}
+                    activeCategory={activeCategory}
+                    activeServings={activeServings}
+                    isLoading={isLoading}
+                    errorMessage={apiError}
+                    favoriteNames={favoriteNames}
+                    onRegenerate={handleRegenerate}
+                    onRetry={handleSearchRecipes}
+                    onQuickStart={handleQuickStart}
+                    onViewDetail={setSelectedRecipe}
+                    onToggleFavorite={handleToggleFavorite}
+                  />
+                </div>
+              </div>
+            ) : (
+              <FavoritesPanel
+                favorites={favorites}
                 onViewDetail={setSelectedRecipe}
                 onToggleFavorite={handleToggleFavorite}
+                onBackToGenerator={() => navigateTo('generator')}
               />
-            </div>
-          </div>
-        ) : (
-          <FavoritesPanel
-            favorites={favorites}
-            onViewDetail={setSelectedRecipe}
-            onToggleFavorite={handleToggleFavorite}
-            onBackToGenerator={() => setActiveView('generator')}
-          />
+            )}
+          </>
         )}
       </main>
 

@@ -1,0 +1,186 @@
+{
+  "entities": {
+    "Customer": {
+      "title": "Customer",
+      "description": "Profil pelanggan Masak apa? dengan status langganan 90 hari dan kuota AI.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID milik pelanggan."
+        },
+        "nama": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Nama lengkap pelanggan."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Alamat email pelanggan."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "active", "expired", "suspended"],
+          "description": "Status akses pelanggan."
+        },
+        "activationDate": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu aktivasi paket 90 hari (atau null jika belum aktif)."
+        },
+        "expiryDate": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu kedaluwarsa paket 90 hari (atau null jika belum aktif)."
+        },
+        "aiQuotaLimit": {
+          "type": "number",
+          "description": "Batas maksimal permintaan AI untuk pelanggan."
+        },
+        "aiUsageCount": {
+          "type": "number",
+          "description": "Jumlah penggunaan AI yang telah tercatat."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan akun pelanggan."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan data pelanggan terakhir."
+        }
+      },
+      "required": [
+        "uid",
+        "nama",
+        "email",
+        "status",
+        "activationDate",
+        "expiryDate",
+        "aiQuotaLimit",
+        "aiUsageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FavoriteRecipe": {
+      "title": "FavoriteRecipe",
+      "description": "Resep favorit yang disimpan oleh pelanggan.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "estimatedTime": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "estimatedCost": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["Mudah", "Sedang", "Sulit"]
+        },
+        "servings": {
+          "type": "number"
+        },
+        "ingredients": {
+          "type": "array"
+        },
+        "missingIngredients": {
+          "type": "array"
+        },
+        "steps": {
+          "type": "array"
+        },
+        "cookingTips": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "estimatedTime",
+        "difficulty",
+        "servings",
+        "ingredients",
+        "missingIngredients",
+        "steps",
+        "cookingTips",
+        "savedAt"
+      ]
+    },
+    "AiUsageLog": {
+      "title": "AiUsageLog",
+      "description": "Catatan penggunaan AI per permintaan yang bersifat append-only.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "category", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/customers/{customerId}": {
+      "schema": {
+        "$ref": "#/entities/Customer"
+      },
+      "description": "Dokumen profil dan status akses 90 hari milik setiap pelanggan."
+    },
+    "/customers/{customerId}/favorites/{recipeId}": {
+      "schema": {
+        "$ref": "#/entities/FavoriteRecipe"
+      },
+      "description": "Subkoleksi resep favorit milik pelanggan."
+    },
+    "/ai_usage_logs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AiUsageLog"
+      },
+      "description": "Log penggunaan API Gemini per pelanggan untuk penegakan kuota."
+    }
+  }
+}

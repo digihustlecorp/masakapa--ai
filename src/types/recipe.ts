@@ -123,4 +123,9 @@ export interface RecipeGenerationResponse {
   category: string;
   servings: number;
   generatedAt: string;
+  quota?: {
+    used: number;
+    limit: number;
+    remaining: number;
+  };
 }

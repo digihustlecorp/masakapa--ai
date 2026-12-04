@@ -1,38 +1,37 @@
-/**
- * Extensible account, membership, and billing domain contracts.
- * Prepared for future integration with Firebase Authentication,
- * Cloud Firestore, and payment gateway subscriptions.
- */
+export type CustomerAccessStatus = 'pending' | 'active' | 'expired' | 'suspended';
 
-export type MembershipTier = 'free' | 'pro';
-
-export type SubscriptionStatus = 'active' | 'trialing' | 'past_due' | 'canceled';
-
-export interface UserProfile {
+export interface CustomerRecord {
   uid: string;
-  email: string | null;
-  displayName: string | null;
-  photoURL: string | null;
-  membershipTier: MembershipTier;
-  subscriptionStatus?: SubscriptionStatus;
-  createdAt: string;
+  nama: string;
+  email: string;
+  status: CustomerAccessStatus;
+  effectiveStatus: CustomerAccessStatus;
+  activationDate: string | null;
+  expiryDate: string | null;
+  aiQuotaLimit: number;
+  aiUsageCount: number;
+  remainingDays: number | null;
+  createdAt: string | null;
+  updatedAt: string | null;
 }
 
-export interface AuthSessionProvider {
-  getCurrentUser(): Promise<UserProfile | null>;
-  onAuthStateChanged(callback: (user: UserProfile | null) => void): () => void;
+export interface AccountMeResponse {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isAdmin: boolean;
+  customer: CustomerRecord | null;
+  serverTime: string;
 }
 
-export interface MembershipQuota {
-  tier: MembershipTier;
-  dailyRecipeLimit: number | null;
-  cloudFavoritesLimit: number | null;
-  pdfExportEnabled: boolean;
-}
+export type AdminActionType =
+  | 'activate_90_days'
+  | 'suspend'
+  | 'reactivate'
+  | 'update_quota';
 
-export const DEFAULT_FREE_QUOTA: MembershipQuota = {
-  tier: 'free',
-  dailyRecipeLimit: null,
-  cloudFavoritesLimit: null,
-  pdfExportEnabled: true,
-};
+export interface AdminManagePayload {
+  uid: string;
+  action: AdminActionType;
+  aiQuotaLimit?: number;
+}

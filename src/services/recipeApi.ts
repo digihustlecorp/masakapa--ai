@@ -7,18 +7,29 @@ const REQUEST_TIMEOUT_MS = 45000;
 
 export class RecipeApiError extends Error {
   status: number;
+  code?: string;
 
-  constructor(message: string, status = 500) {
+  constructor(message: string, status = 500, code?: string) {
     super(message);
     this.name = 'RecipeApiError';
     this.status = status;
+    this.code = code;
   }
 }
 
 export async function generateRecipes(
   payload: RecipeGenerationRequest,
+  idToken: string,
   signal?: AbortSignal
 ): Promise<RecipeGenerationResponse> {
+  if (!idToken) {
+    throw new RecipeApiError(
+      'Silakan masuk ke akun Anda terlebih dahulu untuk menggunakan Chef AI.',
+      401,
+      'UNAUTHENTICATED'
+    );
+  }
+
   const controller = new AbortController();
   let didTimeout = false;
 
@@ -41,6 +52,7 @@ export async function generateRecipes(
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify(payload),
       signal: controller.signal,
@@ -73,14 +85,17 @@ export async function generateRecipes(
     }
 
     if (!response.ok) {
+      const errorObj =
+        typeof data === 'object' && data !== null
+          ? (data as { error?: unknown; code?: unknown })
+          : null;
       const errorMessage =
-        typeof data === 'object' &&
-        data !== null &&
-        'error' in data &&
-        typeof (data as { error: unknown }).error === 'string'
-          ? (data as { error: string }).error
+        errorObj && typeof errorObj.error === 'string'
+          ? errorObj.error
           : `Gagal membuat rekomendasi resep (HTTP ${response.status}). Silakan coba lagi.`;
-      throw new RecipeApiError(errorMessage, response.status);
+      const errorCode =
+        errorObj && typeof errorObj.code === 'string' ? errorObj.code : undefined;
+      throw new RecipeApiError(errorMessage, response.status, errorCode);
     }
 
     if (

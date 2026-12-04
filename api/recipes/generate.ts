@@ -59,7 +59,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
-    const result = await handleGenerateRecipesRequest(body);
+    const authHeader =
+      typeof req.headers.authorization === 'string'
+        ? req.headers.authorization
+        : undefined;
+
+    const result = await handleGenerateRecipesRequest(body, authHeader);
     res.status(result.statusCode).json(result.body);
   } catch (error) {
     console.error('[/api/recipes/generate] Unhandled serverless error:', error);

@@ -3,6 +3,8 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { accountRouter } from './server/routes/account.ts';
+import { adminRouter } from './server/routes/admin.ts';
 import { recipesRouter } from './server/routes/recipes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -23,7 +25,8 @@ async function startServer() {
     });
   });
 
-  // Extensible API namespace: future /api/auth, /api/membership, /api/billing routes can mount here
+  app.use('/api/account', accountRouter);
+  app.use('/api/admin', adminRouter);
   app.use('/api/recipes', recipesRouter);
 
   if (!isProduction) {

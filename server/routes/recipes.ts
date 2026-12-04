@@ -4,6 +4,9 @@ import { handleGenerateRecipesRequest } from '../services/recipeRequestHandler.t
 export const recipesRouter = Router();
 
 recipesRouter.post('/generate', async (req, res) => {
-  const result = await handleGenerateRecipesRequest(req.body);
+  const result = await handleGenerateRecipesRequest(
+    req.body,
+    req.headers.authorization
+  );
   res.status(result.statusCode).json(result.body);
 });

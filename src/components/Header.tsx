@@ -1,23 +1,25 @@
 import { ChefHat } from 'lucide-react';
 
-export type ActiveView = 'generator' | 'favorites';
+export type ActiveView = 'generator' | 'favorites' | 'admin';
 
 interface HeaderProps {
   activeView: ActiveView;
   favoritesCount: number;
+  isAuthenticated: boolean;
+  isAdmin: boolean;
   onNavigate: (view: ActiveView) => void;
   onOpenPantryModal: () => void;
-  onPrimaryAction: () => void;
-  hasInputsOrResults: boolean;
+  onSignOut: () => void;
 }
 
 export function Header({
   activeView,
   favoritesCount,
+  isAuthenticated,
+  isAdmin,
   onNavigate,
   onOpenPantryModal,
-  onPrimaryAction,
-  hasInputsOrResults,
+  onSignOut,
 }: HeaderProps) {
   return (
     <header className="bg-white border-b border-[#E4D9CE]">
@@ -26,7 +28,7 @@ export function Header({
         <button
           type="button"
           onClick={() => onNavigate('generator')}
-          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5C3A21] rounded-md py-1"
+          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5C3A21] rounded-md py-1 cursor-pointer"
         >
           <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#5C3A21] text-white shrink-0">
             <ChefHat className="w-4.5 h-4.5" aria-hidden="true" />
@@ -44,7 +46,7 @@ export function Header({
           <button
             type="button"
             onClick={() => onNavigate('generator')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+            className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
               activeView === 'generator'
                 ? 'border-[#5C3A21] text-[#24160E] font-semibold'
                 : 'border-transparent text-[#734B2D] hover:text-[#24160E]'
@@ -55,7 +57,7 @@ export function Header({
           <button
             type="button"
             onClick={() => onNavigate('favorites')}
-            className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 tabular-nums ${
+            className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 tabular-nums cursor-pointer ${
               activeView === 'favorites'
                 ? 'border-[#5C3A21] text-[#24160E] font-semibold'
                 : 'border-transparent text-[#734B2D] hover:text-[#24160E]'
@@ -66,34 +68,42 @@ export function Header({
           <button
             type="button"
             onClick={onOpenPantryModal}
-            className="py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 border-transparent text-[#734B2D] hover:text-[#24160E]"
+            className="py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 border-transparent text-[#734B2D] hover:text-[#24160E] cursor-pointer"
           >
             Asumsi Bumbu
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => onNavigate('admin')}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
+                activeView === 'admin'
+                  ? 'border-[#5C3A21] text-[#24160E] font-semibold'
+                  : 'border-transparent text-[#734B2D] hover:text-[#24160E]'
+              }`}
+            >
+              Admin Dashboard
+            </button>
+          )}
         </nav>
 
         {/* Zone 3: 1 Primary Action */}
         <div className="flex items-center gap-2 shrink-0">
-          {activeView === 'favorites' ? (
+          {isAuthenticated ? (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="px-4 py-2 text-xs sm:text-sm font-semibold text-[#5C3A21] bg-[#F5F0EB] hover:bg-[#EDE4DC] border border-[#DECBB8] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Keluar
+            </button>
+          ) : (
             <button
               type="button"
               onClick={() => onNavigate('generator')}
               className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#5C3A21] hover:bg-[#4D3120] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Cari Resep Baru
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onPrimaryAction}
-              disabled={!hasInputsOrResults}
-              className={`px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                hasInputsOrResults
-                  ? 'text-[#5C3A21] bg-[#F5F0EB] hover:bg-[#EDE4DC] border border-[#DECBB8] cursor-pointer'
-                  : 'text-[#A98467] bg-[#F5F0EB]/60 border border-[#E4D9CE] cursor-not-allowed'
-              }`}
-            >
-              Reset Bahan
+              Masuk Akun
             </button>
           )}
         </div>
@@ -130,6 +140,19 @@ export function Header({
         >
           Asumsi Bumbu
         </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => onNavigate('admin')}
+            className={`whitespace-nowrap shrink-0 py-1 ${
+              activeView === 'admin'
+                ? 'text-[#24160E] font-semibold underline underline-offset-4 decoration-[#5C3A21] decoration-2'
+                : 'text-[#734B2D]'
+            }`}
+          >
+            Admin Dashboard
+          </button>
+        )}
       </div>
     </header>
   );
