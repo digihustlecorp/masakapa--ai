@@ -3,6 +3,10 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
+    "api/recipes/generate.ts": {
+      "maxDuration": 60,
+      "includeFiles": "{firebase-applet-config.json,server-dist/*.mjs}"
+    },
     "api/**/*.ts": {
       "maxDuration": 30,
       "includeFiles": "{firebase-applet-config.json,server-dist/*.mjs}"

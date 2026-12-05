@@ -3,7 +3,7 @@ import type {
   RecipeGenerationResponse,
 } from '../types/recipe';
 
-const REQUEST_TIMEOUT_MS = 45000;
+const REQUEST_TIMEOUT_MS = 70000;
 
 export class RecipeApiError extends Error {
   status: number;
